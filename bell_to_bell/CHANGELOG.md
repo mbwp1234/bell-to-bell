@@ -1,3 +1,8 @@
+## 0.8.0
+- On a phone inside the Home Assistant app, HA's own top bar goes away. A menu button beside
+  each page's title opens the sidebar, and the page fills in behind the status bar. The laptop
+  keeps HA's bar and docked sidebar.
+
 ## 0.7.0
 The UX audit, as approved on the mockup canvas.
 - **One app bar that never moves.** Today · Week · Grades · Students · Review, then the save

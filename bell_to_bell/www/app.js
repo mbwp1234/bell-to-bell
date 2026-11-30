@@ -431,8 +431,32 @@ function appBar() {
       `<button data-act="go" data-v="${v}" ${tabOf(S.view) === v ? 'aria-current="page"' : ""}>${t}${v === "review" && n ? `<span class="count">${n}</span>` : ""}</button>`).join("")}</nav>
     <span class="sp"></span>${savePill()}${themeBtn()}</header>`;
 }
+/* Inside Home Assistant on a phone, HA's own bar goes away and the page draws the sidebar
+   button itself, through HA's app-frame protocol (ha-panel-app). Ask for HA's properties; when
+   it says narrow, ask again with kioskMode (HA hides its bar) and handleSafeArea (HA stops
+   padding the frame and sends the notch sizes, so the page paints its own ground behind the
+   status bar). Wide screens keep HA's docked sidebar, and an HA that does not answer leaves the
+   page exactly as it was: the button only shows under :root.ha-menu. */
+const HAFRAME = (() => {
+  const root = document.documentElement, post = m => { try { window.parent.postMessage(m, "*"); } catch {} };
+  let kiosk = false;
+  if (window.parent !== window) {
+    window.addEventListener("message", e => {
+      if (e.source !== window.parent) return;
+      const d = e.data || {}; if (d.type !== "home-assistant/properties") return;
+      if (d.narrow && !kiosk) { kiosk = true; post({ type: "home-assistant/subscribe-properties", kioskMode: true, handleSafeArea: true }); }
+      else if (!d.narrow && kiosk) { kiosk = false; post({ type: "home-assistant/unsubscribe-properties" }); post({ type: "home-assistant/subscribe-properties" }); }
+      const ins = d.safeAreaInsets || {};
+      for (const k of ["top", "right", "bottom", "left"]) kiosk ? root.style.setProperty("--sa-" + k, ins[k] || "0px") : root.style.removeProperty("--sa-" + k);
+      root.classList.toggle("ha-menu", kiosk);
+    });
+    post({ type: "home-assistant/subscribe-properties" });
+  }
+  return { toggle: () => post({ type: "home-assistant/toggle-menu" }) };
+})();
+const MENU_BTN = `<button class="hamenu noprint" type="button" data-act="hamenu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>`;
 function head(o) {
-  return (desk() ? appBar() : "") + `<header class="top">
+  return (desk() ? appBar() : "") + `<header class="top">${desk() ? "" : MENU_BTN}
     <div class="ttl">${o.back ? `<button class="link noprint" data-act="go" data-v="${o.back[0]}">← ${esc(o.back[1])}</button>` : ""}
       <div class="eyebrow">${o.eyebrow || ""}</div>
       <h1>${o.dot ? `<span class="cdot" style="background:${o.dot}"></span>` : ""}${o.title}</h1>
@@ -1234,6 +1258,7 @@ document.addEventListener("click", e => {
   const a = t.dataset.act, v = t.dataset.v, sid = t.dataset.sid, cid = t.dataset.cid;
   if (t.tagName === "A" && t.getAttribute("href")) return;
   switch (a) {
+    case "hamenu": HAFRAME.toggle(); break;
     case "go": go(v, v === "students" || v === "grades" ? { sid: null, cid: null } : {}); break;
     case "reload": load(); break;
     case "theme": LS.set("btb.theme", THEMES[(THEMES.indexOf(btbTheme.mode()) + 1) % THEMES.length]); btbTheme.apply(); render(); break;
