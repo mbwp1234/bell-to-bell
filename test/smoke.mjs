@@ -186,6 +186,17 @@ try {
   ok(src.includes("${filesBox(it.k, hand, prints)}${print}${hwBox("), "print list placed in the side column, under the worksheet");
   ok(fs.readFileSync(path.join(ROOT, "bell_to_bell/www/index.html"), "utf8").includes(".printbox{"), "print list styled");
 }
+{ // In the HA app on a phone: HA's bar goes, the page draws the sidebar button (HA's app-frame protocol)
+  const src = fs.readFileSync(path.join(ROOT, "bell_to_bell/www/app.js"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT, "bell_to_bell/www/index.html"), "utf8");
+  ok(src.includes('post({ type: "home-assistant/subscribe-properties" });'), "asks HA for its properties when framed");
+  ok(/if \(d\.narrow && !kiosk\) \{ kiosk = true; post\(\{ type: "home-assistant\/subscribe-properties", kioskMode: true, handleSafeArea: true \}\)/.test(src), "kiosk + own safe area only when HA says narrow");
+  ok(src.includes('post({ type: "home-assistant/unsubscribe-properties" })'), "hands the bar back on a wide screen");
+  ok(src.includes('case "hamenu": HAFRAME.toggle(); break;') && src.includes('{ type: "home-assistant/toggle-menu" }'), "menu button wired to HA's toggle");
+  ok(src.includes('<header class="top">${desk() ? "" : MENU_BTN}'), "every page title carries the button on a phone");
+  ok(/\.hamenu\{display:none\}/.test(css) && /:root\.ha-menu \.hamenu\{display:grid/.test(css), "button hidden unless HA handed over its bar");
+  ok(!/(?<!,)env\(safe-area-inset-/.test(css), "every inset reads HA's value first");
+}
 
 // homework prompts are wired into Today, the week and the sheets
 {
