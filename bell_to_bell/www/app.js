@@ -454,6 +454,17 @@ const HAFRAME = (() => {
   }
   return { toggle: () => post({ type: "home-assistant/toggle-menu" }) };
 })();
+// The house dock's Home: back to Skylight in the same HA window. The app frame is
+// same-origin, so this moves HA's own router the way HA's navigate() does; a frame
+// it cannot reach gets a plain page load instead.
+const HOUSE_HOME = "/skylight-phone";
+function houseHome() {
+  try {
+    const w = window.parent;
+    if (w !== window) { w.history.pushState(null, "", HOUSE_HOME); w.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } })); return; }
+  } catch {}
+  try { window.top.location.href = HOUSE_HOME; } catch { location.href = HOUSE_HOME; }
+}
 const MENU_BTN = `<button class="hamenu noprint" type="button" data-act="hamenu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>`;
 function head(o) {
   return (desk() ? appBar() : "") + `<header class="top">${desk() ? "" : MENU_BTN}
@@ -478,9 +489,9 @@ async function fetchSun() {
 const tabOf = v => ({ student: "students", sheet: "grades" }[v] || v);
 function renderTabs() {
   const nav = NAV(), n = nReview();
-  $("#tabbar").style.gridTemplateColumns = `repeat(${nav.length},minmax(0,1fr))`;
-  $("#tabbar").innerHTML = nav.map(([v, t]) =>
-    `<button data-act="go" data-v="${v}" ${tabOf(S.view) === v ? 'aria-current="page"' : ""}>${I[v]}${t}${v === "review" && n ? ` · ${n}` : ""}</button>`).join("");
+  $("#tabbar").style.gridTemplateColumns = `repeat(${nav.length + 1},minmax(0,1fr))`;
+  $("#tabbar").innerHTML = `<button class="home" data-act="home"><span class="orb" aria-hidden="true"></span>Home</button>` + nav.map(([v, t]) =>
+    `<button data-act="go" data-v="${v}" ${tabOf(S.view) === v ? 'aria-current="page"' : ""}>${v === "review" && n ? `<span class="tico">${I[v]}<span class="tct">${n}</span></span>` : I[v]}${t}</button>`).join("");
 }
 function renderProblem() {
   const msg = S.d && S.d.error === "not_mounted"
@@ -1259,6 +1270,7 @@ document.addEventListener("click", e => {
   if (t.tagName === "A" && t.getAttribute("href")) return;
   switch (a) {
     case "hamenu": HAFRAME.toggle(); break;
+    case "home": houseHome(); break;
     case "go": go(v, v === "students" || v === "grades" ? { sid: null, cid: null } : {}); break;
     case "reload": load(); break;
     case "theme": LS.set("btb.theme", THEMES[(THEMES.indexOf(btbTheme.mode()) + 1) % THEMES.length]); btbTheme.apply(); render(); break;

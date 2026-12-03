@@ -194,6 +194,10 @@ try {
   ok(src.includes('post({ type: "home-assistant/unsubscribe-properties" })'), "hands the bar back on a wide screen");
   ok(src.includes('case "hamenu": HAFRAME.toggle(); break;') && src.includes('{ type: "home-assistant/toggle-menu" }'), "menu button wired to HA's toggle");
   ok(src.includes('<header class="top">${desk() ? "" : MENU_BTN}'), "every page title carries the button on a phone");
+  ok(src.includes('$("#tabbar").innerHTML = `<button class="home" data-act="home">') && src.includes("repeat(${nav.length + 1},minmax(0,1fr))"), "the phone dock leads with Home, one slot more than the tabs");
+  ok(src.includes('case "home": houseHome(); break;') && src.includes('w.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }))') && src.includes("window.top.location.href = HOUSE_HOME"), "Home moves HA's own router, falling back to a page load");
+  ok(/\.tabbar\{position:fixed;left:12px;right:12px;bottom:calc\(10px \+ var\(--sa-bottom/.test(css) && /border-radius:32px/.test(css), "the tab bar floats as the house dock");
+  ok(src.includes('<span class="tct">${n}</span>') && !src.includes('` · ${n}` : ""}</button>'), "the review count is a badge on the icon, not a longer label");
   ok(/\.hamenu\{display:none\}/.test(css) && /:root\.ha-menu \.hamenu\{display:grid/.test(css), "button hidden unless HA handed over its bar");
   ok(!/(?<!,)env\(safe-area-inset-/.test(css), "every inset reads HA's value first");
 }

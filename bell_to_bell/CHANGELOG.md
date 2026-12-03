@@ -1,3 +1,8 @@
+## 0.9.0
+- On a phone the tab bar is the floating house dock that every house app shares with Skylight.
+  A Home button leads it and goes back to Skylight in the same Home Assistant window. The
+  Review count is a badge on its icon, so the label stays on one line.
+
 ## 0.8.0
 - On a phone inside the Home Assistant app, HA's own top bar goes away. A menu button beside
   each page's title opens the sidebar, and the page fills in behind the status bar. The laptop
