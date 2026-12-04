@@ -426,7 +426,7 @@ const NAV = () => [["today", "Today"], ["week", "Week"], ["grades", "Grades"], [
 // can DO sits with that page's title instead, so the nav is always first and always in one place.
 function appBar() {
   const n = nReview();
-  return `<header class="appbar noprint"><div class="brand"><i></i>Bell to Bell</div>
+  return `<header class="appbar noprint">${MENU_BTN}<div class="brand"><i></i>Bell to Bell</div>
     <nav class="anav" aria-label="Sections">${NAV().map(([v, t]) =>
       `<button data-act="go" data-v="${v}" ${tabOf(S.view) === v ? 'aria-current="page"' : ""}>${t}${v === "review" && n ? `<span class="count">${n}</span>` : ""}</button>`).join("")}</nav>
     <span class="sp"></span>${savePill()}${themeBtn()}</header>`;
@@ -435,17 +435,24 @@ function appBar() {
    button itself, through HA's app-frame protocol (ha-panel-app). Ask for HA's properties; when
    it says narrow, ask again with kioskMode (HA hides its bar) and handleSafeArea (HA stops
    padding the frame and sends the notch sizes, so the page paints its own ground behind the
-   status bar). Wide screens keep HA's docked sidebar, and an HA that does not answer leaves the
-   page exactly as it was: the button only shows under :root.ha-menu. */
+   status bar). Wide screens keep HA's docked sidebar, unless HA is set to "Always hide the
+   sidebar" (per browser; HA keeps it in this origin's localStorage): then the sidebar is a drawer
+   at every width and the button sits at the head of the desk app bar. An HA that does not answer
+   leaves the page exactly as it was: the button only shows under :root.ha-menu. */
 const HAFRAME = (() => {
   const root = document.documentElement, post = m => { try { window.parent.postMessage(m, "*"); } catch {} };
-  let kiosk = false;
+  let kiosk = false, narrow = false;
+  const sbHidden = () => { try { return JSON.parse(localStorage.getItem("dockedSidebar")) === "always_hidden"; } catch { return false; } };
+  const want = on => {
+    if (on && !kiosk) { kiosk = true; post({ type: "home-assistant/subscribe-properties", kioskMode: true, handleSafeArea: true }); }
+    else if (!on && kiosk) { kiosk = false; post({ type: "home-assistant/unsubscribe-properties" }); post({ type: "home-assistant/subscribe-properties" }); }
+  };
   if (window.parent !== window) {
+    window.addEventListener("storage", e => { if (e.key === "dockedSidebar") want(narrow || sbHidden()); });
     window.addEventListener("message", e => {
       if (e.source !== window.parent) return;
       const d = e.data || {}; if (d.type !== "home-assistant/properties") return;
-      if (d.narrow && !kiosk) { kiosk = true; post({ type: "home-assistant/subscribe-properties", kioskMode: true, handleSafeArea: true }); }
-      else if (!d.narrow && kiosk) { kiosk = false; post({ type: "home-assistant/unsubscribe-properties" }); post({ type: "home-assistant/subscribe-properties" }); }
+      narrow = !!d.narrow; want(narrow || sbHidden());
       const ins = d.safeAreaInsets || {};
       for (const k of ["top", "right", "bottom", "left"]) kiosk ? root.style.setProperty("--sa-" + k, ins[k] || "0px") : root.style.removeProperty("--sa-" + k);
       root.classList.toggle("ha-menu", kiosk);

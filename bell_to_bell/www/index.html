@@ -82,9 +82,10 @@ a{color:var(--accent-ink)}
 /* sidebar button: only when HA has handed the page its bar (phones in the HA app) */
 .hamenu{display:none}
 :root.ha-menu .wrap{padding-top:calc(18px + var(--sa-top,0px))}
-:root.ha-menu .top{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;column-gap:12px}
+:root.ha-menu .top:has(>.hamenu){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;column-gap:12px}
 :root.ha-menu .top>.tools{grid-column:1/-1}
 :root.ha-menu .hamenu{display:grid;place-items:center;width:40px;height:40px;margin:2px 0 0 -4px;padding:0;border:0;border-radius:20px;cursor:pointer;color:var(--fg);background:color-mix(in srgb,var(--fg) 8%,transparent)}
+:root.ha-menu .appbar .hamenu{margin:0;background:none}
 .hamenu svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent-ink);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 h1{margin:2px 0 0;font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1.1;display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
