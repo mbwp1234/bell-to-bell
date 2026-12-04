@@ -192,6 +192,7 @@ try {
   ok(src.includes('post({ type: "home-assistant/subscribe-properties" });'), "asks HA for its properties when framed");
   ok(/if \(on && !kiosk\) \{ kiosk = true; post\(\{ type: "home-assistant\/subscribe-properties", kioskMode: true, handleSafeArea: true \}\)/.test(src) && src.includes("narrow = !!d.narrow; want(narrow || sbHidden());"), "kiosk + own safe area when HA says narrow");
   ok(src.includes('JSON.parse(localStorage.getItem("dockedSidebar")) === "always_hidden"') && src.includes('if (e.key === "dockedSidebar") want(narrow || sbHidden());'), "...or when HA always hides its sidebar (HA's own localStorage key)");
+  ok(src.includes("/* house-drawer v1 BEGIN") && src.includes("/* house-drawer v1 END */") && src.includes("if (!narrow && window.PurdyHouseDrawer && window.PurdyHouseDrawer.open({ onHA: ha })) return; ha();"), "0.11.0: on a wide screen the menu opens the house drawer, HA's sidebar its fallback");
   ok(src.includes('<header class="appbar noprint">${MENU_BTN}<div class="brand">') && css.includes(":root.ha-menu .appbar .hamenu{margin:0;background:none}"), "the desk app bar carries the button too");
   ok(css.includes(":root.ha-menu .top:has(>.hamenu){display:grid;"), "the title grid only applies where the button is in the title");
   ok(src.includes('post({ type: "home-assistant/unsubscribe-properties" })'), "hands the bar back on a wide screen");
