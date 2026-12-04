@@ -1,3 +1,8 @@
+## 0.10.0
+- When Home Assistant is set to always hide its sidebar (Profile, per browser), the page draws
+  its own menu button at every width (at the head of the desk app bar) and HA's bar goes away.
+  The button opens the sidebar as a drawer.
+
 ## 0.9.0
 - On a phone the tab bar is the floating house dock that every house app shares with Skylight.
   A Home button leads it and goes back to Skylight in the same Home Assistant window. The
