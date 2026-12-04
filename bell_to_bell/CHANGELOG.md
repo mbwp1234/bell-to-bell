@@ -1,3 +1,6 @@
+## 0.11.0
+- On a wide screen the menu button opens the house drawer: Skylight's sidebar, with the house apps and their hints, the current app marked, and "Home Assistant" last for HA's own sidebar. On a phone, or in a browser where Skylight has never been opened, it opens HA's sidebar as before.
+
 ## 0.10.0
 - When Home Assistant is set to always hide its sidebar (Profile, per browser), the page draws
   its own menu button at every width (at the head of the desk app bar) and HA's bar goes away.
