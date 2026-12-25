@@ -304,6 +304,29 @@ try {
   ok(run(leak, { BTB_DENYLIST: path.join(D, "none.txt") }) === 2, "privacy gate refuses when its denylist is missing");
 }
 
+// the class sensor runs on the HOUSE's clock (the image is UTC), and names nothing in a week off
+{
+  const http = await import("node:http");
+  const dateIn = z => { const p = {}; for (const x of new Intl.DateTimeFormat("en-US", { timeZone: z, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date())) p[x.type] = x.value; return `${p.year}-${p.month}-${p.day}`; };
+  const utc = new Date().toISOString().slice(0, 10);
+  const zone = ["Pacific/Kiritimati", "Pacific/Pago_Pago"].find(z => dateIn(z) !== utc);   // one of the two is always on another date
+  const sensor = async (n, week) => {
+    const dir = path.join(D, "clock" + n), put = (f, o) => { const q = path.join(dir, f); fs.mkdirSync(path.dirname(q), { recursive: true }); fs.writeFileSync(q, JSON.stringify(o)); };
+    put("school.json", { classes: { alg: { name: "Algebra", start: "00:00", len: 1440, meets: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] } } });
+    put("Plans/week-01.json", { week: 1, startsOn: week, endsOn: week });
+    let got; const said = new Promise(r => got = r);
+    const hub = http.createServer((q, r) => { let b = ""; q.on("data", d => b += d).on("end", () => {
+      r.setHeader("content-type", "application/json"); r.end(JSON.stringify(q.url === "/config" ? { time_zone: zone } : {}));
+      if (q.method === "POST" && q.url.startsWith("/states/")) got(JSON.parse(b).state); }); });
+    await new Promise(r => hub.listen(0, "127.0.0.1", r));
+    const kid = spawn(process.execPath, [path.join(ROOT, "bell_to_bell/server.mjs")], { env: { PATH: process.env.PATH, TZ: "", DATA_DIR: dir, PORT: String(PORT + n), HA_API: `http://127.0.0.1:${hub.address().port}` }, stdio: "ignore" });
+    try { return await Promise.race([said, new Promise(r => setTimeout(r, 40000, "never posted"))]); } finally { kid.kill(); hub.close(); hub.closeAllConnections(); }
+  };
+  const [on, off] = await Promise.all([sensor(2, dateIn(zone)), sensor(3, "2001-01-01")]);
+  ok(on.startsWith("Algebra until"), "sensor uses the house's date, not the container's: " + on);
+  ok(off === "No class", "sensor names no class in a week with no plan: " + off);
+}
+
 fs.rmSync(D, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 if (fail) { console.log(log); process.exit(1); }
