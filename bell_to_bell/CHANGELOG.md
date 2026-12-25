@@ -1,3 +1,7 @@
+## 0.12.1
+- The class sensor and the bell heads-up use Home Assistant's time zone. They ran on UTC, hours off.
+- A date outside every planned week (a break) shows "No class" instead of the usual timetable.
+
 ## 0.12.0
 - Home goes back to the dashboard page you left (same tab, same place on the page) instead of always opening the top of Home.
 

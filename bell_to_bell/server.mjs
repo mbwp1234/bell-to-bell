@@ -446,7 +446,8 @@ async function today() {
   const plan = wk ? (await readJSON(path.join(PLANS, `week-${String(wk.week).padStart(2, "0")}.json`)).catch(() => null)
                     || await readJSON(path.join(PLANS, `week-${wk.week}.json`)).catch(() => null)) : null;
   const day = DAYKEYS[new Date().getDay()];
-  const list = Object.entries(school.classes).filter(([, c]) => (c.meets || []).includes(day) && mins(c.start) != null)
+  // Weeks off have no plan file, so a date outside every planned week has no classes to name.
+  const list = ws.length && !wk ? [] : Object.entries(school.classes).filter(([, c]) => (c.meets || []).includes(day) && mins(c.start) != null)
     .map(([k, c]) => ({ k, c, start: mins(c.start), end: mins(c.start) + (+c.len || 45), d: plan && plan.classes && plan.classes[k] && plan.classes[k].days && plan.classes[k].days[day] || null }))
     .sort((a, b) => a.start - b.start);
   return { school, plan, day, list };
@@ -486,8 +487,21 @@ async function sun() {
   } catch (e) { console.error("sun", e.message); }
   return sunCache || {};
 }
+/* "Now" is the HOUSE's clock, not the container's. The app image runs in UTC, which named the
+   wrong class all day. HA's own zone decides, asked until it answers; a TZ already set wins. */
+let zoned = !!process.env.TZ;
+async function houseZone() {
+  if (zoned || !HA_API) return;
+  try {
+    const z = (await (await ha("GET", "/config")).json()).time_zone;
+    if (typeof z !== "string" || !z) return;
+    new Intl.DateTimeFormat("en-US", { timeZone: z });     // throws on a zone this image lacks
+    process.env.TZ = z; zoned = true;
+  } catch (e) { console.error("time zone", e.message); }
+}
 async function tickClock() {
   if (!HA_API) return;
+  await houseZone();
   const t = await today().catch(() => null);
   const now = new Date(), m = now.getHours() * 60 + now.getMinutes();
   if (NOW_SENSOR) {
