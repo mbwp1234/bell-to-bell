@@ -1,3 +1,6 @@
+## 0.12.0
+- Home goes back to the dashboard page you left (same tab, same place on the page) instead of always opening the top of Home.
+
 ## 0.11.0
 - On a wide screen the menu button opens the house drawer: Skylight's sidebar, with the house apps and their hints, the current app marked, and "Home Assistant" last for HA's own sidebar. On a phone, or in a browser where Skylight has never been opened, it opens HA's sidebar as before.
 
