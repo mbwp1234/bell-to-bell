@@ -76,17 +76,12 @@ button{cursor:pointer}
 a{color:var(--accent-ink)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 [hidden]{display:none!important}
-.wrap{max-width:1280px;margin:0 auto;padding:18px max(16px,var(--sa-left,env(safe-area-inset-left))) 110px max(16px,var(--sa-right,env(safe-area-inset-right)))}
+.wrap{max-width:1280px;margin:0 auto;padding:18px max(16px,var(--sa-left,env(safe-area-inset-left))) calc(var(--house-b,0px) + 34px) max(16px,var(--sa-right,env(safe-area-inset-right)))}
+@media (min-width:760px){.wrap{max-width:calc(1280px + var(--house-l,0px));padding-left:calc(var(--house-l,0px) + 20px)}}
 .top{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-bottom:12px}
 .top .ttl{min-width:0;flex:1 1 300px}
 /* sidebar button: only when HA has handed the page its bar (phones in the HA app) */
-.hamenu{display:none}
 :root.ha-menu .wrap{padding-top:calc(18px + var(--sa-top,0px))}
-:root.ha-menu .top:has(>.hamenu){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;column-gap:12px}
-:root.ha-menu .top>.tools{grid-column:1/-1}
-:root.ha-menu .hamenu{display:grid;place-items:center;width:40px;height:40px;margin:2px 0 0 -4px;padding:0;border:0;border-radius:20px;cursor:pointer;color:var(--fg);background:color-mix(in srgb,var(--fg) 8%,transparent)}
-:root.ha-menu .appbar .hamenu{margin:0;background:none}
-.hamenu svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent-ink);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 h1{margin:2px 0 0;font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1.1;display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
 .lede{margin:4px 0 0;font-size:15px;color:var(--fg2);max-width:70ch}
@@ -101,7 +96,7 @@ h1 .cdot{width:12px;height:12px}
 .save.waiting{background:var(--warn-soft);color:var(--warn-ink)}.save.waiting i{background:var(--amber)}
 .save.ro{background:var(--bad-soft);color:var(--bad-ink)}.save.ro i{background:var(--live)}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media (max-width:899px){.top .save.ok{display:none}}
+@media (max-width:899px){.top .save.ok{display:none}.top .tools{width:100%}.top .tools .themeb{margin-left:auto}}
 @media (prefers-reduced-motion:reduce){.save.saving i{animation:none}}
 /* buttons */
 .btn{white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:0 14px;border:0;border-radius:12px;background:var(--surface);font-weight:600;font-size:14px;text-decoration:none;color:var(--fg)}
@@ -127,22 +122,8 @@ h1 .cdot{width:12px;height:12px}
 .empty{padding:30px 16px;text-align:center;color:var(--muted)}
 /* desktop nav */
 .dnav{display:none}
-@media (min-width:900px){.dnav{display:flex}.tabbar{display:none!important}.wrap{padding-bottom:40px}}
-/* bottom tabs */
-/* The house dock (0.9.0): the floating pill every house app shares with Skylight,
-   led by Home. The current tab is a tinted lens, not just a colour. */
-.tabbar{position:fixed;left:12px;right:12px;bottom:calc(10px + var(--sa-bottom,env(safe-area-inset-bottom,0px)));z-index:20;height:64px;box-sizing:border-box;padding:4px;
-  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--line);border-radius:32px;
-  background:color-mix(in srgb,var(--surface) 82%,transparent);box-shadow:0 16px 36px -16px rgba(0,0,0,.35);
-  -webkit-backdrop-filter:blur(24px) saturate(1.7);backdrop-filter:blur(24px) saturate(1.7)}
-.tabbar button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;border:0;border-radius:28px;background:none;font-size:11px;font-weight:600;color:var(--muted)}
-.tabbar button[aria-current="page"]{color:var(--accent-ink);background:color-mix(in srgb,var(--accent) 13%,transparent)}
-/* A count rides the icon: in a six-slot dock "Review · 1" wrapped to two lines. */
-.tabbar button{white-space:nowrap}
-.tabbar .tico{position:relative;display:inline-flex}
-.tabbar .tct{position:absolute;top:-5px;right:-11px;min-width:16px;height:16px;box-sizing:border-box;padding:0 4px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:10px;line-height:16px;text-align:center}
-.tabbar .orb{width:24px;height:24px;border-radius:8px;background:linear-gradient(160deg,#4F6FC9 0%,#8C7CD6 55%,#F2A47A 100%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
-@media (max-width:899px){.dock,.wdock{bottom:calc(84px + var(--sa-bottom,env(safe-area-inset-bottom,0px)))}.toast{bottom:calc(94px + var(--sa-bottom,env(safe-area-inset-bottom,0px)))}}
+@media (min-width:900px){.dnav{display:flex}}
+@media (max-width:899px){.dock,.wdock{bottom:var(--house-b,0px)}.toast{bottom:calc(var(--house-b,0px) + 10px)}}
 /* day + class strips */
 .strip{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 0 4px;margin:0 -2px}
 .strip::-webkit-scrollbar{display:none}
@@ -173,6 +154,7 @@ h1 .cdot{width:12px;height:12px}
 .files .row{margin-bottom:8px}
 .fileb{width:100%;justify-content:flex-start;margin-top:6px;white-space:normal;text-align:left}
 .fileb span{min-width:0;overflow-wrap:anywhere}
+.wdock[hidden]{display:none}
 .wdock{position:sticky;bottom:86px;padding-top:12px;z-index:5}
 .gpane{min-width:0}
 .dayhead h2{font-size:22px;font-weight:800;letter-spacing:-.01em}
@@ -447,17 +429,7 @@ select{font-size:16px;height:44px;border:0;border-radius:12px;background:var(--s
 .nrow{display:grid;grid-template-columns:64px minmax(0,1fr) 36px;gap:12px;padding:10px 0;border-top:1px solid var(--line);align-items:start;font-size:15px}
 /* ---- 0.7: the UX audit. Later rules win, so this block restyles what's above. ---- */
 /* one app bar that never moves; page actions sit with the page title */
-.appbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--surface);border-radius:16px;padding:6px;margin-bottom:22px}
-.appbar .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;padding:0 14px 0 10px}
-.appbar .brand i{width:10px;height:10px;border-radius:50%;background:var(--accent);display:block}
-.anav{display:flex;gap:2px;flex-wrap:wrap}
-.anav button{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border:0;border-radius:11px;background:none;font-weight:600;font-size:15px;color:var(--fg2)}
-.anav button:hover{background:var(--sunk2);color:var(--fg)}
-.anav button[aria-current="page"]{background:var(--ink);color:var(--on-ink)}
 .count{background:var(--accent);color:var(--on-accent);border-radius:999px;font-size:12px;font-weight:700;padding:1px 8px;line-height:1.5}
-.anav button[aria-current="page"] .count{background:var(--on-ink);color:var(--ink)}
-.appbar .sp{flex:1}
-.appbar .save{background:none;height:44px}
 .themeb{background:none}
 .themeb:hover{background:var(--sunk2)}
 .top{margin-bottom:16px}
@@ -514,7 +486,7 @@ h1{font-size:36px}
 .fold u{text-decoration:none;color:var(--accent-ink);font-weight:600}
 /* grades */
 .policy{display:block;margin-top:6px;font-size:14px;color:var(--fg2)}
-@media (min-width:900px){.glance{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}}
+@media (min-width:900px){.glance{grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch}}
 .slr{grid-template-columns:minmax(64px,auto) minmax(0,1fr) auto}
 .slr .sll{grid-column:1/-1;margin-top:-2px}
 .gleg{margin:0 0 8px 6px}
@@ -596,15 +568,13 @@ h1{font-size:36px}
 .sq.done{background:var(--q1)}.sq.partial{background:var(--q4)}.sq.notin{background:none;box-shadow:inset 0 0 0 2px var(--q5)}
 .sortl{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;color:var(--fg2)}
 .sortl select{background:var(--surface);font-weight:600}
-@media print{.appbar{display:none!important}}
-@media print{.tabbar,.dnav,.tools,.noprint,.dock,.wdock,.scrim,.sheet,.toast{display:none!important}body{background:#fff}.card{break-inside:avoid}}
+@media print{.dnav,.tools,.noprint,.dock,.wdock,.scrim,.sheet,.toast{display:none!important}body{background:#fff}.card{break-inside:avoid}}
 </style>
 </head>
 <body>
 <div class="wrap" id="app"><div class="empty">Loading…</div></div>
 <div id="sheethost"></div>
 <div id="toasthost"></div>
-<nav class="tabbar" id="tabbar" aria-label="Sections"></nav>
 <input type="file" id="scanin" accept="image/*,application/pdf" capture="environment" multiple hidden>
 <script src="app.js"></script>
 </body>

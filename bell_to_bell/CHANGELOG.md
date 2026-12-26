@@ -1,3 +1,7 @@
+## 0.13.0
+- The same bar as every other house app: Home on the left, Today, Week, Grades and Students in the middle, Apps on the right. On a desk it is a rail down the left, so the sections are no longer listed twice.
+- Home goes back to the page you came from.
+
 ## 0.12.1
 - The class sensor and the bell heads-up use Home Assistant's time zone. They ran on UTC, hours off.
 - A date outside every planned week (a break) shows "No class" instead of the usual timetable.
