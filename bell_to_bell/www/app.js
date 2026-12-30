@@ -30,6 +30,12 @@ const I = {
   x: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   l: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   r: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+  plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  history: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5M12 7.5V12l3 2"/></svg>',
+  print: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8V3.5h10V8M7 17H4.5v-7.5A1.5 1.5 0 0 1 6 8h12a1.5 1.5 0 0 1 1.5 1.5V17H17"/><path d="M7 14h10v6.5H7z"/></svg>',
+  inbox: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 13.5 6 4.5h12l2.5 9v6h-17z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></svg>',
+  pencil: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z"/></svg>',
+  filter: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg>',
   check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>',
   copy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
   open: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>',
@@ -43,7 +49,7 @@ const I = {
 /* ---------------------------------------------------------------- state */
 const S = {
   d: null, view: "today", day: null, cls: null, course: null, sid: null, cid: null, back: null,
-  gmode: LS.get("btb.gmode", "all"), gweek: null, sel: null, buf: "", sheet: null,
+  gmode: LS.get("btb.gmode", "all"), mcol: null, mfilt: false, rsel: null, step: null, sel: null, buf: "", sheet: null,
   filter: "all", sort: "name", showAll: false, wtab: "plan", lib: "games", week: null,
   gradesOpen: LS.get("btb.grades", "0") === "1", editProfile: false, akind: LS.get("btb.akind", "all"), amiss: false,
   q: [], nq: [], drafts: {}, flushing: false, sending: false, save: "saved", savedAt: null, undo: [], conflicts: [], pending: false, lastLive: undefined, error: null
@@ -286,8 +292,6 @@ function missingFor(c, sid) {
     const s = (mark(col.id, sid) || {}).status; return s === "missing" || (col.kind === "HW" && s === "notin");
   });
 }
-const slipping = c => c.students.map(s => ({ s, x: stats(c, s.id) })).filter(r => r.x.n >= 4 && r.x.trend < -4).sort((a, b) => a.x.trend - b.x.trend);
-const wtxt = () => { const w = weights(); return `tests ${w.tests} · homework ${w.homework} (${w.completion}% done, ${w.accuracy}% right)`; };
 
 /* ---------------------------------------------------------------- homework */
 // A homework column carries `assigned` (handed out) and `due` (collected). Today prompts for
@@ -485,8 +489,10 @@ function toast(msg, withUndo) {
 
 /* ---------------------------------------------------------------- shell */
 // What's waiting for the teacher from Claude: marks to check and notes Claude hasn't read yet.
-const nReview = () => S.d && S.d.ok ? claudeOpen().length + (S.d.requests || []).filter(r => r.status !== "done").length : 0;
-const NAV = () => [["today", "Today"], ["week", "Week"], ["grades", "Grades"], ["students", "Students"], ...(nReview() || S.view === "review" ? [["review", "Review"]] : [])];
+// The badge counts only the marks that need a look; the tab is there while anything at all is open.
+const nReview = () => S.d && S.d.ok ? claudeOpen().filter(o => !sureOf(o)).length : 0;
+const anyReview = () => !!(S.d && S.d.ok && (claudeOpen().length || (S.d.requests || []).some(r => r.status !== "done")));
+const NAV = () => [["today", "Today"], ["week", "Week"], ["grades", "Grades"], ["students", "Students"], ...(anyReview() || S.view === "review" ? [["review", "Review"]] : [])];
 /* The house bar: Home, this app's sections, the other apps. A floating pill on a phone, a rail
    down the left from 760px; the same bar every house app draws (house-nav, pasted below).
    Everything a page can DO sits with that page's title instead. */
@@ -573,7 +579,6 @@ function render() {
   for (const [k, x] of scrolls) { const el = document.querySelector(`[data-keepx="${k}"]`); if (el) el.scrollLeft = x; }
   document.querySelectorAll("[data-endx]").forEach(el => { if (!scrolls.some(s => s[0] === el.dataset.keepx)) el.scrollLeft = el.scrollWidth; });
   keepDrafts(); drawBar();
-  watchDock();
   if (!sheetBusy()) renderSheet();
   try { history.replaceState(null, "", "#" + [S.view, S.course || "", S.sid || S.cid || ""].join("/")); } catch {}
 }
@@ -583,73 +588,83 @@ const busyIn = sel => { const a = document.activeElement; return !!a && /^(INPUT
 const sheetBusy = () => busyIn("#sheethost");
 
 /* ---------------------------------------------------------------- today */
+// The top of Today, Grades and Review: the title, what you switch between, what you can do. On a phone
+// the switches drop to a row of their own; on a laptop it is all one line.
+function headRow(title, mid, right) {
+  return `<header class="hrow"><h1>${title}</h1>${mid ? `<div class="hmid noprint">${mid}</div>` : ""}<div class="hright noprint">${right || ""}${savePill()}</div></header>`;
+}
 function viewToday() {
   const p = plan(), days = planDays();
   const list = dayList(S.day);
   const dayMeta = days.find(d => d.key === S.day) || { label: S.day, date: "" };
   const li = liveInfo(S.day);
   const it = list.find(x => x.k === S.cls) || null;
-  // The day is a stepper beside the title, not a row of its own: one row of navigation (the classes) under the title.
   const di = days.findIndex(d => d.key === S.day), pd = days[di - 1], nd = days[di + 1];
-  const dayStep = days.length ? `<div class="stepper noprint" role="group" aria-label="Day"><button class="iconb" data-act="day" data-v="${pd ? pd.key : ""}" aria-label="Previous day"${pd ? "" : " disabled"}>${I.l}</button><b>${esc(dayMeta.label)} ${esc(dayMeta.date || "")}${isToday(S.day) ? '<span class="tdot" title="Today"></span>' : ""}</b><button class="iconb" data-act="day" data-v="${nd ? nd.key : ""}" aria-label="Next day"${nd ? "" : " disabled"}>${I.r}</button></div>` : "";
-  const daysBar = dayStep ? `<div class="row" style="margin:8px 0">${dayStep}</div>` : "";
-  const strip = list.length ? `<div class="strip" role="group" aria-label="Classes">${list.map(x => {
-    const live = li.live && li.live.k === x.k, past = isToday(S.day) && nowMin() >= x.end, hw = hwFor(x.k, S.day), hwn = hw ? hw.collect.length + hw.assign.length : 0;
-    return `<button class="pill${live ? " live" : past ? " past" : ""}" data-act="cls" data-v="${x.k}" aria-pressed="${x.k === S.cls}"><span class="a">${clock(x.start)}${live ? " · now" : past ? " · done" : ""}${hwn ? ' <span class="hwt">HW</span>' : ""}</span><span class="b"><span class="cdot" style="background:${ccol(x.c)}"></span>${esc(x.c.short || x.c.name)}</span></button>`;
+  const dayStep = days.length ? `<div class="stepper" role="group" aria-label="Day"><button class="iconb" data-act="day" data-v="${pd ? pd.key : ""}" aria-label="Previous day"${pd ? "" : " disabled"}>${I.l}</button><b>${esc(String(dayMeta.label).slice(0, 3))} ${esc(dayMeta.date || "")}</b><button class="iconb" data-act="day" data-v="${nd ? nd.key : ""}" aria-label="Next day"${nd ? "" : " disabled"}>${I.r}</button></div>` : "";
+  const title = isToday(S.day) ? "Today" : esc(dayMeta.label);
+  const strip = list.length ? `<div class="chips" role="group" aria-label="Classes">${list.map(x => {
+    const live = li.live && li.live.k === x.k, past = isToday(S.day) && nowMin() >= x.end;
+    return `<button class="cchip${live ? " live" : past ? " past" : ""}" data-act="cls" data-v="${x.k}" aria-pressed="${x.k === S.cls}"${live ? ` aria-label="${esc(x.c.name)}, ${clock(x.start)}, now"` : ""}><span>${clock(x.start)}</span><b>${esc(x.c.short || x.c.name)}</b></button>`;
   }).join("")}</div>` : "";
 
   if (!p) return head({ eyebrow: "No plan", title: "Nothing planned yet", lede: "There's no week file in the Plans folder for this week. Ask Claude to plan it." }) + reqBox("week", "This week", "What should this week cover?");
-  if (!it) return head({ eyebrow: `${esc(dayMeta.label)} · ${esc(p.label || "")}`, title: "No classes", lede: "Nothing meets on this day." }) + daysBar;
+  if (!it) return headRow(title, "", dayStep) + `<div class="card empty">No classes</div>`;
 
   const d = planDay(it.k, S.day) || {};
   const course = it.c.course && courseOf(it.c.course) ? it.c.course : null;
   const live = li.live && li.live.k === it.k;
   const segs = rail(it.c, d), off = nowMin() - it.start;
   const segNow = live ? segs.find(s => off >= s.from && off < s.to) : null;
-  let lede = "";
-  if (live) lede = segNow ? `${esc(segNow.name)} until <b class="live">${clock(it.start + segNow.to)}</b>.` : `Until <b class="live">${clock(it.end)}</b>.`;
-  else if (isToday(S.day) && nowMin() < it.start) lede = `Starts at ${clock(it.start)}.`;
-  else if (isToday(S.day)) lede = "Finished for today.";
-  else lede = `${clock(it.start)}–${clock(it.end)}`;
-  if (li.next && isToday(S.day) && li.next.k !== it.k) lede += ` ${esc(li.next.c.name)} is next, at ${clock(li.next.start)}.`;
   const gradesHere = desk() && course;
   const showNames = !desk() || S.gradesOpen;
-  const tools = dayStep + (gradesHere ? (S.gradesOpen
-    ? `<button class="btn inkb" data-act="grades-toggle" aria-pressed="true">${I.eye}Hide grades <span class="kbd">G</span></button>`
-    : `<button class="btn" data-act="grades-toggle" aria-pressed="false">${I.eyeoff}Show grades <span class="kbd">G</span></button>`) : "");
-
+  const eye = gradesHere ? `<button class="iconb" data-act="grades-toggle" aria-pressed="${!!S.gradesOpen}" aria-label="${S.gradesOpen ? "Hide" : "Show"} grades" title="${S.gradesOpen ? "Hide" : "Show"} grades (G)">${S.gradesOpen ? I.eye : I.eyeoff}</button>` : "";
   const hand = handFor(it.k, S.day);
-  const steps = segs.map(s => {
-    const t0 = it.start + s.from, state = isToday(S.day) ? (nowMin() >= it.start + s.to ? "past" : segNow && segNow.k === s.k ? "now" : "") : "";
-    // "Now" is drawn once, here; the bar above fills to the present, so the step carries no second progress bar.
-    return `<div class="step ${state}" id="step-${esc(s.k)}"><div class="t">${clock(t0)}<span class="m">${state === "now" ? (it.start + s.to - nowMin()) + " min left" : (s.to - s.from) + " min"}</span></div><div><div class="n">${state === "past" ? `<span class="okdot" aria-label="Done">${I.check}</span>` : ""}${esc(s.name)}${s.tag ? `<span class="tag">${esc(s.tag)}</span>` : ""}</div>
-      <div class="d">${segBody(s.k, d, it, course, showNames)}</div></div></div>`;
-  }).join("");
-  // The bell-to-bell bar: every section at its share of the period, the one running now lit.
-  const total = Math.max(1, ...segs.map(s => s.to));
-  const tbar = `<div class="tbar noprint" role="list" aria-label="Sections and their times">${segs.map(s => {
-    const state = isToday(S.day) ? (nowMin() >= it.start + s.to ? "past" : segNow && segNow.k === s.k ? "now" : "") : "";
-    const fill = state === "now" ? `<i style="width:${Math.round(100 * (off - s.from) / Math.max(1, s.to - s.from))}%"></i>` : "";
-    return `<button class="seg-${state || "next"}" role="listitem" data-act="jump" data-v="${esc(s.k)}" style="flex:${Math.max(1, s.to - s.from)} 1 0" title="${esc(s.name)} · ${clock(it.start + s.from)}–${clock(it.start + s.to)}">${fill}<span class="tn">${esc(s.name)}</span><span class="tt">${clock(it.start + s.from)} · ${s.to - s.from}m</span></button>`;
-  }).join("")}${total < (+it.c.len || 45) ? `<span class="tspare" style="flex:${(+it.c.len || 45) - total} 1 0"></span>` : ""}</div>`;
-  const watch = d.watch && d.watch.length ? `<div class="watchbox"><div class="n">Watch for</div><ul class="watch">${d.watch.map(w => `<li>${rich(w)}</li>`).join("")}</ul></div>` : "";
-  // What to print for this class today: one line per handout, e.g. "<b>file.pdf</b> pages 1–2 · 10 copies".
-  const prints = Array.isArray(d.print) ? d.print.filter(Boolean) : d.print ? [d.print] : [];
-  const print = prints.length ? `<div class="printbox"><div class="n">Print</div><ul>${prints.map(x => `<li>${rich(x)}</li>`).join("")}</ul></div>` : "";
-  const gap = d.gap ? `<div class="gap"><b style="color:var(--warn-ink)">Needs a plan</b><div class="small muted">${rich(school().gapNote || "Tell Claude where the class is and what's next.")}</div></div>${reqBox(`${S.d.week}/${it.k}`, it.c.name, "Where is the class? What's next?")}` : "";
-  const exitBtn = course && d.exit ? `<button class="btn primary block noprint" data-act="score" data-cls="${it.k}">${I.check}Score the exit ticket</button>` : "";
+  const isPast = s => isToday(S.day) && nowMin() >= it.start + s.to;
+  const mins = (n, live) => `${n}<small> min${live ? " left" : ""}</small>`;
 
-  const main = `<section class="card railcard">
-    <div class="dayhead"><h2>${rich(d.focus || it.c.name)}</h2>${planUnit(it.k) ? `<div class="unit">${esc(planUnit(it.k))}</div>` : ""}</div>
-    ${d.sub ? `<p class="sub">${rich(d.sub)}</p>` : ""}
-    ${tbar}<div class="steps">${steps}</div>${watch}${gap}${noteBox(it)}</section>`;
-  const side = `<aside class="side">${filesBox(it.k, hand, prints)}${print}${hwBox(it.k, S.day, showNames)}${exitBtn}
-    ${gradesHere && S.gradesOpen ? `<section class="card gpane">${miniGrid(course, li.live && li.live.k === it.k ? needs(courseOf(course)).slice(0, 6).map(n => n.sid) : [])}
-    <p class="small muted" style="margin:10px 0 0">Grades hide themselves when the next class starts, so they never open on the projector.</p></section>` : ""}</aside>`;
-  // The week's note is a sentence, not a label: it gets its own line instead of riding in the eyebrow.
-  return head({ eyebrow: `${esc(dayMeta.label)}${isToday(S.day) ? " · today" : ""} · ${esc(p.label || "Week " + S.d.week)}`,
-                title: esc(it.c.name), dot: ccol(it.c), lede, tools }) + strip +
-    `<div class="todaygrid${gradesHere && S.gradesOpen ? " wide" : ""}" style="margin-top:12px">${main}${side}</div>${worksheetDock(it.k, hand)}`;
+  // The card shows the step running now. Tapping another step holds that one until the class moves on.
+  if (S.step && (S.step.day !== S.day || S.step.cls !== it.k || S.step.at !== (segNow ? segNow.k : null))) S.step = null;
+  const held = S.step && segs.find(s => s.k === S.step.k);
+  const shown = held || segNow || (live && segs.every(isPast) ? null : segs[0]) || null;
+  const onNow = shown && segNow && shown.k === segNow.k;
+  const total = Math.max(1, ...segs.map(s => s.to)), spare = (+it.c.len || 45) - total;
+  const bar = `<div class="sbar noprint" role="group" aria-label="Steps">${segs.map(s => {
+    const now = segNow && segNow.k === s.k, fill = isPast(s) ? 100 : now ? Math.round(100 * (off - s.from) / Math.max(1, s.to - s.from)) : 0;
+    return `<button class="${now ? "now" : ""}" data-act="jump" data-v="${esc(s.k)}" aria-pressed="${!!(shown && shown.k === s.k)}" style="flex:${Math.max(1, s.to - s.from)} 1 0" aria-label="${esc(s.name)}, ${clock(it.start + s.from)}" title="${esc(s.name)} · ${clock(it.start + s.from)}"><i style="width:${fill}%"></i></button>`;
+  }).join("")}${spare > 0 ? `<span style="flex:${spare} 1 0"></span>` : ""}</div>`;
+  const stepCard = shown ? `<div class="nowh"><h2>${esc(shown.name)}${shown.tag ? `<span class="tag">${esc(shown.tag)}</span>` : ""}</h2><div class="nowm${onNow ? "" : " rest"}">${onNow ? mins(it.start + shown.to - nowMin(), true) : mins(shown.to - shown.from)}</div></div>
+      <div class="nowb">${segBody(shown.k, d, it, course, showNames)}</div>`
+    : `<div class="nowh"><h2>${live ? "Until the bell" : "No steps"}</h2>${live ? `<div class="nowm">${mins(it.end - nowMin(), true)}</div>` : ""}</div>`;
+  const gap = d.gap ? `<div class="gap"><b style="color:var(--warn-ink)">Needs a plan</b><div class="small muted">${rich(school().gapNote || "Tell Claude where the class is and what's next.")}</div></div>${reqBox(`${S.d.week}/${it.k}`, it.c.name, "Where is the class? What's next?")}` : "";
+  const left = segs.filter(s => !isPast(s) && !(segNow && segNow.k === s.k)), rows = left.length || live ? left : segs;
+  const more = `<button class="srow les" data-act="lesson" data-cls="${it.k}"><span class="t">Lesson</span><b>${rich(d.focus || it.c.name)}</b>${I.r}</button>`;
+  const steps = `<section class="card rows noprint">${rows.map(s => `<button class="srow" data-act="jump" data-v="${esc(s.k)}" aria-pressed="${!!(held && held.k === s.k)}"><span class="t">${clock(it.start + s.from)}</span><b>${esc(s.name)}</b><span class="m">${s.to - s.from} min</span></button>`).join("")}${more}</section>`;
+
+  // Three counts. A class with no gradebook has a dash, never a zero.
+  const hw = hwFor(it.k, S.day), toCollect = hw ? hw.collect.reduce((a, o) => a + hw.c.students.length - o.t.marked, 0) : null;
+  const prints = printsOf(d);
+  const xt = exitCount(it, d);
+  const tiles = `<div class="tiles noprint">
+    <button class="tile${toCollect ? " warn" : ""}" data-act="collect" data-cls="${it.k}"${hw ? "" : " disabled"}>${I.inbox}<b>${toCollect == null ? "—" : toCollect}</b><span>To collect</span></button>
+    <button class="tile" data-act="prints" data-cls="${it.k}">${I.print}<b>${prints.length}</b><span>To print</span></button>
+    <button class="tile" data-act="score" data-cls="${it.k}"${xt ? "" : " disabled"}>${I.pencil}<b>${xt ? `${xt.n}/${xt.of}` : "—"}</b><span>Exit ticket</span></button></div>`;
+  const pane = gradesHere && S.gradesOpen ? `<section class="card gpane noprint">${miniGrid(course, live ? needs(courseOf(course)).slice(0, 6).map(n => n.sid) : [])}</section>` : "";
+  return headRow(title, strip, eye + dayStep) +
+    `<div class="tday"><section class="card nowc noprint">${bar}${stepCard}${gap}</section>${tiles}${steps}${pane}</div>${paperPlan(it, d, segs, course, prints, dayMeta)}`;
+}
+// What to print for a class: one line per handout, e.g. "<b>file.pdf</b> pages 1–2 · 10 copies".
+const printsOf = d => Array.isArray(d.print) ? d.print.filter(Boolean) : d.print ? [d.print] : [];
+const printList = prints => prints.length ? `<div class="printbox"><div class="n">Print</div><ul>${prints.map(x => `<li>${rich(x)}</li>`).join("")}</ul></div>` : "";
+const watchList = d => d.watch && d.watch.length ? `<div class="watchbox"><div class="n">Watch for</div><ul class="watch">${d.watch.map(w => `<li>${rich(w)}</li>`).join("")}</ul></div>` : "";
+function exitCount(it, d) {
+  const c = it.c.course && courseOf(it.c.course); if (!c || !d.exit) return null;
+  const id = `xt-${it.c.course}-${dayIso(S.day)}`;
+  return { n: c.students.filter(st => mark(id, st.id)).length, of: c.students.length };
+}
+// On paper there is nothing to tap, so printing Today still gives the whole plan, every step in order.
+function paperPlan(it, d, segs, course, prints, dayMeta) {
+  return `<section class="ponly"><h1>${esc(it.c.name)}</h1><p>${esc(dayMeta.label)} ${esc(dayMeta.date || "")} · ${clock(it.start)}–${clock(it.end)}</p><h2>${rich(d.focus || "")}</h2>${d.sub ? `<p>${rich(d.sub)}</p>` : ""}
+    ${segs.map(s => `<div class="pstep"><b>${clock(it.start + s.from)} · ${esc(s.name)} · ${s.to - s.from} min</b><div>${segBody(s.k, d, it, course, false)}</div></div>`).join("")}${watchList(d)}${printList(prints)}</section>`;
 }
 // The worksheet, always in the same place: top of the side column on a laptop, a button over
 // the tab bar on a phone. One file opens straight away; the folder and its other files are a tap on.
@@ -667,21 +682,6 @@ function filesBox(k, hand, prints = []) {
 // "math5-week13.pdf" reads as "Math5 week13": a name to read, with the file itself as the caption.
 const fileTitle = f => { const t = String(f).replace(/\.[a-z0-9]+$/i, "").replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim(); return t ? t[0].toUpperCase() + t.slice(1) : f; };
 // The phone's worksheet button steps aside while the worksheets themselves are on screen.
-let dockIO = null;
-function watchDock() {
-  if (dockIO) dockIO.disconnect();
-  dockIO = null;
-  const dock = document.querySelector(".wdock"), files = document.querySelector(".files");
-  if (!dock || !files || !("IntersectionObserver" in window)) return;
-  dockIO = new IntersectionObserver(es => { dock.hidden = es[es.length - 1].isIntersecting; }, { rootMargin: "0px 0px -120px 0px" });
-  dockIO.observe(files);
-}
-function worksheetDock(k, hand) {
-  if (desk() || !hand || !hand.files.length) return "";
-  const one = hand.files.length === 1;
-  return `<div class="wdock noprint">${one ? `<a class="btn primary block" href="api/file?p=${encodeURIComponent(hand.dir + "/" + hand.files[0])}" target="_blank" rel="noopener">${I.open}Worksheet</a>`
-    : `<button class="btn primary block" data-act="handouts" data-cls="${k}">${I.open}Worksheets · ${hand.files.length}</button>`}</div>`;
-}
 // A note on this class for Claude, one per class per day, kept in Notes/<class>.json.
 function noteBox(it) {
   const iso = dayIso(S.day); if (!iso) return "";
@@ -799,57 +799,52 @@ function cellHTML(c, s, w) {
     (cell.hw === "done" ? ", homework done" : cell.hw === "notin" ? ", homework not in" : "") + (cell.claude ? ", scored by Claude, not checked yet" : "");
   return `<td><button class="cell" data-act="cell" data-sid="${s.id}" data-week="${w}" aria-label="${esc(lab)}" title="${esc(lab)}">${dot}${cell.claude ? '<span class="dia"></span>' : ""}</button></td>`;
 }
+const viewSeg = () => `<div class="seg"><button data-act="gmode" data-v="all" aria-pressed="${S.gmode === "all"}">Overview</button><button data-act="gmode" data-v="marks" aria-pressed="${S.gmode === "marks"}">Marks</button></div>`;
 function viewGrades() {
   const c = courseOf(S.course);
   if (!c) return head({ title: "Grades", lede: "No courses in the gradebook folder yet." });
-  const open = claudeOpen(S.course);
-  const scanB = `<button class="btn sunk noprint" data-act="scan" aria-label="Scan sheets for Claude">${I.cam}Scan</button>`;
-  const addB = `<button class="btn noprint" data-act="newcol" data-v="TEST">+ Test</button><button class="btn noprint" data-act="newcol" data-v="HW">+ Homework</button>`;
-  const w0 = weights();
-  const policy = `<button class="link" data-act="gpolicy" aria-expanded="${!!S.gpolicy}">How the grade counts</button> — tests ${w0.tests}, homework ${w0.homework}${S.gpolicy ? `<span class="policy">Homework is ${w0.completion}% done and ${w0.accuracy}% right when it has a score, done alone when it doesn't. Tests count over the whole test. Worksheets, sub days, extra practice and exit tickets show here but never count. Absent and excused are left out, never zero.</span>` : ""}`;
-  let h = head({ eyebrow: `${esc(c.name)} · ${c.students.length} students`, title: "Grades", lede: policy, tools: desk() ? addB + scanB : "" });
-  if (!["all", "asg", "week"].includes(S.gmode)) S.gmode = "all";
-  h += `<div class="row noprint" style="margin-bottom:10px">${courseSeg()}<div class="seg"><button data-act="gmode" data-v="all" aria-pressed="${S.gmode === "all"}">Overview</button><button data-act="gmode" data-v="asg" aria-pressed="${S.gmode === "asg"}">Assignments</button><button data-act="gmode" data-v="week" aria-pressed="${S.gmode === "week"}">One week</button></div>${desk() ? "" : addB + scanB}</div>`;
-  if (open.length) h += `<button class="banner noprint" data-act="go" data-v="review" style="margin-bottom:10px"><span><span class="dia"></span> ${open.length} mark${open.length > 1 ? "s" : ""} from Claude to check</span>${I.r}</button>`;
-  if (S.gmode === "week") return h + weekGrid(c);
-  if (S.gmode === "asg") return h + asgGrid(c);
-  h += glance(c);
-  // Every week from the first to the last, so a week with nothing set shows as a gap instead of vanishing.
-  const wk = weeksOf(c), ws = wk.length ? Array.from({ length: wk[wk.length - 1] - wk[0] + 1 }, (_, i) => wk[0] + i) : [];
-  const has = new Set(wk);
-  const legend = `<div class="legend gleg"><b>Each dot is one week's worksheets and tests</b><span><i class="sw" style="background:var(--q1)"></i>90+</span><span><i class="sw" style="background:var(--q2)"></i>80s</span><span><i class="sw" style="background:var(--q3)"></i>70s</span><span><i class="sw" style="background:var(--q4)"></i>60s</span><span><i class="sw" style="background:var(--q5)"></i>under 60</span><span><span class="dot miss" style="width:14px;height:14px"></span>missing</span><span><span class="dot none"></span>absent, excused or nothing scored</span><span><span class="dia"></span>Claude scored, not checked</span></div>`;
-  h += `<section class="card" style="padding:12px 14px 6px">${legend}<div class="scroll" data-keepx="grid-${S.course}" data-endx="1"><table class="gtable" style="min-width:${220 + ws.length * 48}px"><thead><tr><th style="text-align:left;padding-left:6px">Student</th>${ws.map(w => has.has(w) ? `<th><button class="wh" data-act="sheetcol" data-cid="${(mainCol(c, w) || {}).id || ""}" title="${esc(weekTopic(c, w))}">Wk ${w}</button></th>` : `<th class="gapw" title="Nothing was set in week ${w}">Wk ${w}<small>no work</small></th>`).join("")}<th style="text-align:right;padding-right:6px">Grade</th></tr></thead><tbody>`;
-  for (const s of c.students) {
-    const g = grade(c, s.id), x = stats(c, s.id), tt = trendTxt(x.trend);
-    h += `<tr><th scope="row" style="text-align:left"><button class="nm" data-act="student" data-sid="${s.id}">${esc(s.name)}</button></th>${ws.map(w => has.has(w) ? cellHTML(c, s, w) : '<td class="gapw"></td>').join("")}<td class="ov ${g.grade != null && g.grade < 70 ? "low" : ""}">${g.grade != null ? fmt(g.grade) + "%" : "—"}<small class="${x.n >= 4 ? tt[1] : ""}" title="${x.n >= 4 ? "Worksheets: the last weeks against the first" : ""}">${x.n >= 4 ? tt[0] : x.n + (x.n === 1 ? " sheet" : " sheets")}</small></td></tr>`;
-  }
-  h += `</tbody></table></div></section>`;
-  return h;
+  if (S.gmode !== "all") S.gmode = "marks";
+  const filt = S.akind !== "all" || S.amiss;
+  const filtB = S.gmode === "marks" && desk() ? `<button class="iconb${filt ? " on" : ""}" data-act="mfilt" aria-expanded="${!!(S.mfilt || filt)}" aria-label="Filter" title="Filter">${I.filter}</button>` : "";
+  const add = desk() ? `<button class="btn primary" data-act="add">${I.plus}Add</button>` : `<button class="iconb pri" data-act="add" aria-label="Add">${I.plus}</button>`;
+  const h = headRow("Grades", courseSeg() + viewSeg(), filtB + add);
+  if (S.gmode === "marks") return h + (desk() ? asgGrid(c) : markList(c));
+  return h + overview(c);
 }
-// The three things worth seeing before anything else: the class's grade, who owes what, and who is slipping.
-function glance(c) {
-  const cg = classGrade(c), miss = c.students.map(s => ({ s, m: missingFor(c, s.id) })).filter(r => r.m.length).sort((a, b) => b.m.length - a.m.length);
-  const nMiss = miss.reduce((a, r) => a + r.m.length, 0), sl = slipping(c), under = c.students.filter(s => { const g = grade(c, s.id).grade; return g != null && g < 70; }).length;
-  const avgCard = `<section class="card gl"><div class="k">Class average</div><div class="big ${cg.grade != null && cg.grade < 70 ? "low" : ""}">${cg.grade != null ? fmt(cg.grade) + "%" : "—"}</div>
-    <div class="glrow"><span>Tests</span><b>${cg.tests != null ? fmt(cg.tests) + "%" : "none yet"}</b></div><div class="glrow"><span>Homework</span><b>${cg.homework != null ? fmt(cg.homework) + "%" : "none yet"}</b></div>
-    <div class="small ${under ? "low" : "muted"}" style="margin-top:6px">${under ? `${under} under 70%` : cg.n ? "Nobody under 70%" : "Nothing counted yet"}</div></section>`;
-  const missCard = `<section class="card gl"><div class="row" style="justify-content:space-between"><div class="k">Missing</div><button class="link small" data-act="asgmiss">See who owes ${I.r}</button></div><div class="big ${nMiss ? "low" : ""}">${nMiss}</div>
-    ${miss.slice(0, 4).map(r => `<button class="glrow link" data-act="student" data-sid="${r.s.id}"><span>${esc(r.s.name)}</span><b>${r.m.length}</b></button>`).join("") || '<div class="small muted">Nothing missing.</div>'}
-    ${miss.length > 4 ? `<div class="small muted">and ${miss.length - 4} more</div>` : ""}</section>`;
-  // Say what the number is: worksheet accuracy over the last weeks against the first, beside the grade, which can still be fine.
-  const slipLine = r => { const w = r.x.weeks, k = Math.min(3, Math.floor(w.length / 2)), mean = a => a.reduce((s, v) => s + v, 0) / a.length, g = grade(c, r.s.id).grade;
-    return `Worksheets <b class="low">${fmt(mean(w.slice(-k)))}%</b> over the last ${k} weeks, down from ${fmt(mean(w.slice(0, k)))}%${g != null ? ` · grade ${fmt(g)}%` : ""}`; };
-  const slipCard = `<section class="card gl slip"><div class="k">Slipping</div>${sl.length ? sl.slice(0, 3).map(r => `<div class="slr"><button class="link" data-act="student" data-sid="${r.s.id}" style="color:var(--fg)">${esc(first(r.s.name))}</button>${spark(r.x.weeks.slice(-8), true)}<button class="btn sunk mini" data-act="snote" data-sid="${r.s.id}" aria-label="Note on ${esc(r.s.name)}">+ Note</button><div class="small muted sll">${slipLine(r)}</div></div>`).join("")
-    : '<div class="small muted" style="margin-top:6px">Nobody is slipping. A student shows here when the last three weeks of worksheets are well below the first three.</div>'}
-    ${sl.length > 3 ? `<button class="link small" data-act="go" data-v="students">and ${sl.length - 3} more</button>` : ""}</section>`;
-  return `<div class="glance">${avgCard}${missCard}${slipCard}</div>`;
+const owesOf = c => c.students.map(s => ({ s, m: missingFor(c, s.id) })).filter(r => r.m.length).sort((a, b) => b.m.length - a.m.length);
+// Two questions first (how is the class doing, who owes work), then everyone, lowest grade at the top.
+function overview(c) {
+  const cg = classGrade(c), owe = owesOf(c), nMiss = owe.reduce((a, r) => a + r.m.length, 0);
+  const rows = c.students.map(s => ({ s, g: grade(c, s.id).grade })).sort((a, b) => (a.g == null) - (b.g == null) || a.g - b.g);
+  // One dot a student, from 50 to 100, stacked where they share a place.
+  const lanes = {}, dots = rows.filter(r => r.g != null).map(r => { const x = Math.round((Math.max(50, Math.min(100, r.g)) - 50) / 50 * 12), n = lanes[x] = (lanes[x] || 0) + 1;
+    return n > 4 ? "" : `<i class="${r.g < 70 ? "lo" : ""}" style="left:${(x / 12 * 100).toFixed(1)}%;bottom:${(n - 1) * 11}px"></i>`; }).join("");
+  const top = Math.max(1, ...owe.map(r => r.m.length)), init = n => String(n).split(/\s+/).map(w => w[0] || "").join("").slice(0, 2);
+  const cards = `<div class="ocards"><button class="card ocard" data-act="sheet" data-v="average"><span class="lab">Average</span><b class="big">${cg.grade != null ? Math.round(cg.grade) : "—"}</b>${dots ? `<span class="dots" aria-hidden="true">${dots}</span><span class="ax" aria-hidden="true"><span>50</span><span>100</span></span>` : ""}</button>
+    <button class="card ocard" data-act="sheet" data-v="owes"><span class="lab">Missing</span><b class="big${nMiss ? " low" : ""}">${nMiss}</b>${owe.length ? `<span class="mbars" aria-hidden="true">${owe.slice(0, desk() ? 8 : 6).map(r => `<span><i style="height:${Math.max(6, Math.round(44 * r.m.length / top))}px"></i>${esc(init(r.s.name))}</span>`).join("")}</span>` : ""}</button></div>`;
+  const wk = weeksOf(c), all = wk.length ? Array.from({ length: wk[wk.length - 1] - wk[0] + 1 }, (_, i) => wk[0] + i) : [], ws = desk() ? all : all.slice(-6);
+  const bars = s => ws.map(w => { const b = weekBar(c, s, w);
+    return desk() ? `<button class="wb" data-act="cell" data-sid="${s.id}" data-week="${w}" aria-label="${esc(`${s.name}, week ${w}: ${b.say}`)}" title="${esc(`Week ${w}: ${b.say}`)}">${b.html}</button>` : `<span class="wb">${b.html}</span>`; }).join("");
+  const gr = r => `<span class="gr${r.g != null && r.g < 70 ? " low" : ""}">${r.g != null ? Math.round(r.g) + "%" : "—"}</span>`;
+  if (!desk()) return `<div class="ostack">${cards}<section class="card rows">${rows.map(r => `<button class="grow" data-act="student" data-sid="${r.s.id}"><b>${esc(r.s.name)}</b><span class="wbs" aria-hidden="true">${bars(r.s)}</span>${gr(r)}</button>`).join("")}</section></div>`;
+  const n = new Map(owe.map(r => [r.s.id, r.m.length]));
+  return `<div class="osplit">${cards}<section class="card rows"><div class="grow gh"><span>Student</span><span class="wbs">${ws.length ? `<span>${ws.length > 1 ? `Weeks ${ws[0]} to ${ws[ws.length - 1]}` : `Week ${ws[0]}`}</span>` : ""}</span><span class="ms">Missing</span><span class="gr">Grade</span></div>
+    ${rows.map(r => `<div class="grow"><button class="gn" data-act="student" data-sid="${r.s.id}">${esc(r.s.name)}</button><span class="wbs">${bars(r.s)}</span><span class="ms${n.get(r.s.id) ? " low" : ""}">${n.get(r.s.id) || 0}</span>${gr(r)}</div>`).join("")}</section></div>`;
+}
+// A week as a bar: its height is the score, a dashed outline is missing work, a tick on the floor is nothing scored.
+function weekBar(c, s, w) {
+  const cell = weekCell(c, s.id, w), v = parseFloat(weekVal(c, s.id, w, cell)), miss = cell.miss || cell.hw === "notin", has = !isNaN(v);
+  const say = [has ? `${Math.round(v)}%` : "", miss ? "work missing" : ""].filter(Boolean).join(", ") || (cell.abs ? "absent" : "nothing scored");
+  const fill = has && (v > 0 || !miss) ? `<i class="${v < 70 ? "lo" : ""}" style="height:${Math.round(100 * Math.max(.12, Math.min(1, (v - 40) / 60)))}%"></i>` : "";
+  return { say, html: `<span class="bar${miss ? " miss" : fill ? "" : " nil"}">${fill}</span>` };
 }
 // Every assignment across, every student down: what each one has, and what they still owe.
 const AK = { all: ["All", () => true], TEST: ["Tests", col => col.kind === "TEST"], HW: ["Homework", col => col.kind === "HW" || col.kind === "XP"], CW: ["Worksheets", col => ["CW", "SUB"].includes(col.kind)], XT: ["Exit tickets", col => col.kind === "XT"] };
 const ABBR = { CW: "WS", HW: "HW", XP: "XP", SUB: "Sub", TEST: "Test", XT: "Exit" };
-function asgCell(col, s) {
-  const m = mark(col.id, s.id), base = `data-act="edit" data-sid="${s.id}" data-cid="${col.id}"`, dia = isClaude(m) ? '<span class="dia"></span>' : "";
+function asgCell(col, s, sel) {
+  const m = mark(col.id, s.id), base = `data-act="wcell" data-sid="${s.id}" data-cid="${col.id}"${sel ? ' aria-current="true"' : ""}`, dia = isClaude(m) ? '<span class="dia"></span>' : "";
   const lab = t => `aria-label="${esc(s.name)}, ${esc(col.title)}: ${esc(t)}" title="${esc(col.title)}: ${esc(t)}"`;
+  if (sel && S.buf !== "") return `<button class="ac sc" ${base} ${lab("typing " + S.buf)}>${esc(S.buf)}</button>`;
   if (colX(col)) return `<button class="ac x" ${base} ${lab("excused for the class")}>Ex</button>`;
   if (!m) return `<button class="ac none" ${base} ${lab("no mark")}></button>`;
   if (col.kind === "XP" && m.status === "notin") return `<button class="ac st" ${base} ${lab("not in (extra practice, not owed)")}>✗${dia}</button>`;
@@ -868,51 +863,55 @@ function asgCell(col, s) {
 // Columns grouped by week, the type as the label under it. Only tests and homework count toward
 // the grade, so everything else is shaded. The name column is solid with an edge shadow and the
 // grid snaps to whole columns, so nothing peeks out from under it as a fragment.
+
+const byWeek = c => c.columns.map((col, i) => ({ col, i })).sort((a, b) => (a.col.week ?? 99) - (b.col.week ?? 99) || String(a.col.due || "").localeCompare(String(b.col.due || "")) || a.i - b.i).map(x => x.col);
+const marksCols = c => byWeek(c).filter((AK[S.akind] || AK.all)[1]);
+const owedIn = (cols, s) => cols.filter(col => !colX(col) && col.kind !== "XP" && col.kind !== "XT" && ["missing", "notin"].includes((mark(col.id, s.id) || {}).status)).length;
+const marksRows = (c, cols) => S.amiss ? c.students.filter(s => owedIn(cols, s)) : c.students;
+// The one to open on: the newest work already due, not next week's.
+function latestCol(cols) {
+  const today = new Date().toLocaleDateString("en-CA"), past = cols.filter(x => x.due ? x.due <= today : S.d.week == null || x.week == null || x.week <= S.d.week);
+  return past[past.length - 1] || cols[cols.length - 1] || null;
+}
+const colWhen = col => `${KIND[col.kind] || col.kind}${col.due ? " · " + niceDate(col.due) : col.week != null ? " · Week " + col.week : ""}`;
+const restBtn = (c, col) => { const left = c.students.filter(st => !mark(col.id, st.id)).length;
+  return isComp(col) && !colX(col) && left && left < c.students.length ? `<button class="btn sunk block" data-act="hwrest" data-v="done" data-cid="${col.id}"${S.save === "ro" ? " disabled" : ""}>Mark the other ${left} done</button>` : ""; };
+// Phone: one assignment at a time, every student under it.
+function markList(c) {
+  const cols = byWeek(c); if (!cols.length) return '<div class="card empty">No assignments yet</div>';
+  let i = cols.findIndex(x => x.id === S.mcol); if (i < 0) i = cols.indexOf(latestCol(cols));
+  const col = cols[i], ro = S.save === "ro" ? " disabled" : "", quick = [["done", "Done"], ["partial", "Part"], ["notin", "Not in"]];
+  const nav = `<div class="mnav"><button class="iconb" data-act="mcol" data-cid="${(cols[i - 1] || {}).id || ""}" aria-label="Earlier assignment"${i > 0 ? "" : " disabled"}>${I.l}</button><button class="mt" data-act="sheet" data-v="pickcol"><b>${esc(col.title)}</b><small>${esc(colWhen(col))}</small></button><button class="iconb" data-act="mcol" data-cid="${(cols[i + 1] || {}).id || ""}" aria-label="Later assignment"${i < cols.length - 1 ? "" : " disabled"}>${I.r}</button></div>`;
+  const row = s => { const m = mark(col.id, s.id), st = (m || {}).status, dia = isClaude(m) ? '<span class="dia"></span>' : "";
+    const open = `data-act="edit" data-sid="${s.id}" data-cid="${col.id}"`;
+    const known = !st || quick.some(([v]) => v === st);
+    const right = isComp(col) && !colX(col) && known ? `<div class="mq">${quick.map(([v, t]) => `<button class="${v}" data-act="hwset" data-v="${v}" data-sid="${s.id}" data-cid="${col.id}" aria-pressed="${st === v}" aria-label="${esc(s.name)}: ${t}"${ro}>${t}</button>`).join("")}</div>`
+      : `<button class="mv${["missing", "notin"].includes(st) ? " bad" : ""}" ${open}>${colX(col) ? "Excused" : !m ? "—" : isScored(m) && m.pts != null ? `${m.pts}<small>/${esc(m.outOf || col.outOf)}</small>` : esc(LABEL[st] || st)}</button>`;
+    return `<div class="mrow"><button class="mn" ${open}>${esc(s.name)}${dia}</button>${right}</div>`; };
+  return `${nav}<section class="card rows">${c.students.map(row).join("")}</section>${restBtn(c, col)}`;
+}
+// Laptop: the whole gradebook. Tests and homework count toward the grade, so everything else is shaded.
+// The chosen cell opens in the panel beside it; typing scores it.
 const gradeCounts = col => col.kind === "TEST" || col.kind === "HW";
 function asgGrid(c) {
   if (!AK[S.akind]) S.akind = "all";
-  const cols = c.columns.filter(AK[S.akind][1]).map((col, i) => ({ col, i })).sort((a, b) => (a.col.week ?? 99) - (b.col.week ?? 99) || a.i - b.i).map(x => x.col);
-  let rows = c.students.map(s => ({ s, miss: cols.filter(col => !colX(col) && col.kind !== "XP" && col.kind !== "XT" && ["missing", "notin"].includes((mark(col.id, s.id) || {}).status)).length, g: grade(c, s.id) }));
-  if (S.amiss) rows = rows.filter(r => r.miss);
-  const bar = `<div class="row noprint" style="margin-bottom:10px;justify-content:space-between"><div class="row" style="gap:6px">${Object.entries(AK).map(([k, [t]]) => `<button class="chip" data-act="akind" data-v="${k}" aria-pressed="${S.akind === k}">${t}</button>`).join("")}</div>
-    <button class="toggle" data-act="amiss" aria-pressed="${!!S.amiss}"><span class="sw2" aria-hidden="true"></span>Only students who owe work</button></div>`;
-  if (!cols.length) return bar + '<div class="card empty">No assignments of this kind yet.</div>';
+  const cols = marksCols(c), rows = marksRows(c, cols);
+  const bar = S.mfilt || S.akind !== "all" || S.amiss ? `<div class="row noprint" style="margin-bottom:12px;justify-content:space-between"><div class="row" style="gap:6px">${Object.entries(AK).map(([k, [t]]) => `<button class="chip" data-act="akind" data-v="${k}" aria-pressed="${S.akind === k}">${t}</button>`).join("")}</div>
+    <button class="toggle" data-act="amiss" aria-pressed="${!!S.amiss}"><span class="sw2" aria-hidden="true"></span>Only who owes work</button></div>` : "";
+  if (!cols.length) return bar + '<div class="card empty">No assignments</div>';
+  if (!rows.length) return bar + '<div class="card empty">Nobody owes work</div>';
+  if (!S.sel || !cols.some(x => x.id === S.sel.cid) || !rows.some(s => s.id === S.sel.sid)) { S.sel = { sid: rows[0].id, cid: S.sel && cols.some(x => x.id === S.sel.cid) ? S.sel.cid : latestCol(cols).id }; S.buf = ""; }
   const groups = []; for (const col of cols) { const g = groups[groups.length - 1]; if (g && g.week === col.week) g.n++; else groups.push({ week: col.week, n: 1 }); }
-  const tpl = `grid-template-columns:var(--nmw) repeat(${cols.length},52px) 60px 64px`;
-  const legend = `<div class="legend aleg"><span><b class="lo">57</b> under 70</span><span><b class="mid">74</b> 70s</span><span><span class="lpill">M</span> missing</span><span><span class="lpill">✗</span> homework not in</span><span><b>✓</b> done · <b>½</b> partial (small number: % right)</span><span><b>?</b> not scored yet</span><span><b>A</b> absent · <b>Ex</b> excused · blank = no mark</span><span class="shade">Shaded columns don't count toward the grade</span></div>`;
-  let g = `<section class="card" style="padding:10px 0 8px">${legend}<div class="scroll snap" data-keepx="asg-${S.course}-${S.akind}" data-endx="1"><div class="agrid" style="${tpl}">
-    <div class="ah nm0" style="grid-row:span 2">Student</div>${groups.map(gr => `<div class="ag" style="grid-column:span ${gr.n}">${gr.week != null ? "Wk " + gr.week : "—"}</div>`).join("")}<div class="ah r colO" style="grid-row:span 2">Owes</div><div class="ah r colG" style="grid-row:span 2">Grade</div>
-    ${cols.map((col, i) => `<button class="ah${gradeCounts(col) ? "" : " dim"}${i && cols[i - 1].week !== col.week ? " wk0" : ""}" data-act="sheetcol" data-cid="${col.id}" title="${esc(col.title)}${col.due ? " · due " + esc(niceDate(col.due)) : ""}${gradeCounts(col) ? "" : " · doesn't count"}"><span class="ak ${col.kind}">${ABBR[col.kind] || col.kind}</span></button>`).join("")}`;
-  for (const r of rows) g += `<button class="an" data-act="student" data-sid="${r.s.id}">${esc(r.s.name)}</button>${cols.map((col, i) => asgCell(col, r.s).replace('class="ac', `class="ac${gradeCounts(col) ? "" : " dim"}${i && cols[i - 1].week !== col.week ? " wk0" : ""}`)).join("")}<div class="ar colO ${r.miss ? "low" : "muted"}">${r.miss}</div><div class="ar colG ${r.g.grade != null && r.g.grade < 70 ? "low" : ""}">${r.g.grade != null ? fmt(r.g.grade) + "%" : "—"}</div>`;
-  if (!rows.length) g += `<div class="small muted" style="grid-column:1/-1;padding:14px 4px">Nobody owes anything here.</div>`;
-  g += `</div></div></section><div class="legend"><span>Click a heading to open it and score the class.</span></div>`;
-  return bar + g;
-}
-function gweekOf(c) {
-  const ws = weeksOf(c); if (!ws.length) return null;
-  if (S.gweek != null && ws.includes(S.gweek)) return S.gweek;
-  const cur = S.d.week, past = ws.filter(w => cur == null || w <= cur);
-  return past.length ? past[past.length - 1] : ws[ws.length - 1];
-}
-function wcellHTML(col, s, sel) {
-  const m = mark(col.id, s.id), q = S.q.some(x => x.col === col.id && x.sid === s.id);
-  const base = `data-act="wcell" data-sid="${s.id}" data-cid="${col.id}"`;
-  const cls = `wc${sel ? " sel" : ""}${q && S.save === "waiting" ? " q" : ""}`;
-  const dia = isClaude(m) ? '<span class="dia"></span>' : "";
-  // Homework is marked right in the cell; anything else (absent, excused, accuracy) is the ⋯ and the panel.
-  if (isComp(col) && !colX(col)) {
-    const st = (m || {}).status, quick = [["done", "Done"], ["partial", "Partial"], ["notin", "Not in"]];
-    const other = st && !quick.some(([v]) => v === st);
-    return `<div class="${cls} wq">${other ? `<span class="wst">${esc(LABEL[st] || st)}</span>` : quick.map(([v, t]) => `<button class="qb ${v}" data-act="hwset" data-v="${v}" data-sid="${s.id}" data-cid="${col.id}" aria-pressed="${st === v}" aria-label="${esc(s.name)}: ${t}"${S.save === "ro" ? " disabled" : ""}>${t}</button>`).join("")}<button class="qb more" ${base} aria-label="${esc(s.name)}: more — absent, excused, accuracy, note">⋯</button>${dia}</div>`;
-  }
-  if (sel && S.buf) return `<button class="${cls}" ${base}><span class="buf">${esc(S.buf)}</span><span class="small muted">/ ${esc((m && m.outOf) || col.outOf || "")}</span></button>`;
-  if (!m) return `<button class="${cls} st" ${base} aria-label="${esc(s.name)}: no mark">—</button>`;
-  if (isScored(m) && m.pts != null) {
-    const p = pct(m, col), k = band(p ?? 0);
-    return `<button class="${cls}" ${base} aria-label="${esc(s.name)}: ${m.pts} of ${m.outOf || col.outOf}"><span>${m.pts}/${m.outOf || col.outOf}</span><span class="bar"><i style="width:${Math.round(p ?? 0)}%;background:var(--q${k})"></i></span>${dia}</button>`;
-  }
-  const bad = ["missing", "notin"].includes(m.status);
-  return `<button class="${cls} st ${bad ? "bad" : ""}" ${base}>${esc(LABEL[m.status] || m.status)}${dia}</button>`;
+  const extra = (col, i) => `${gradeCounts(col) ? "" : " dim"}${i && cols[i - 1].week !== col.week ? " wk0" : ""}${col.id === S.sel.cid ? " scol" : ""}`;
+  const when = col => col.due ? niceDate(col.due).replace(/^\w+\s/, "") : "";
+  let g = `<section class="card" style="padding:10px 0 8px"><div class="scroll snap" data-keepx="asg-${S.course}-${S.akind}" data-endx="1"><div class="agrid" style="grid-template-columns:var(--nmw) repeat(${cols.length},56px) 68px">
+    <div class="ah nm0" style="grid-row:span 2">Student</div>${groups.map(gr => `<div class="ag" style="grid-column:span ${gr.n}">${gr.week != null ? "Wk " + gr.week : "—"}</div>`).join("")}<div class="ah r colG" style="grid-row:span 2">Grade</div>
+    ${cols.map((col, i) => `<button class="ah${extra(col, i)}" data-act="sheetcol" data-cid="${col.id}" title="${esc(col.title)}${gradeCounts(col) ? "" : " · doesn't count"}"><span class="ak ${col.kind}">${ABBR[col.kind] || col.kind}</span>${when(col) ? `<small>${esc(when(col))}</small>` : ""}</button>`).join("")}`;
+  for (const s of rows) { const gr = grade(c, s.id).grade;
+    g += `<button class="an" data-act="student" data-sid="${s.id}">${esc(s.name)}</button>${cols.map((col, i) => asgCell(col, s, S.sel.sid === s.id && S.sel.cid === col.id).replace('class="ac', `class="ac${extra(col, i)}`)).join("")}<div class="ar colG ${gr != null && gr < 70 ? "low" : ""}">${gr != null ? fmt(gr) + "%" : "—"}</div>`; }
+  g += `</div></div></section>`;
+  const fc = findCol(S.sel.cid), st = c.students.find(s => s.id === S.sel.sid);
+  return bar + `<div class="split"><div class="main">${g}</div><aside class="card inspector" aria-label="Edit mark"><div class="lab">${esc(fc.col.title)}</div><button class="link insn" data-act="student" data-sid="${st.id}">${esc(st.name)}</button>${editorHTML(fc.col, st.id, true)}${restBtn(c, fc.col)}</aside></div>`;
 }
 // The week column says something for everyone: the sheets' % right, else the homework's share
 // done, else Ex when everything that week was excused, else "—" for nothing marked yet.
@@ -924,31 +923,6 @@ function weekVal(c, sid, w, cell) {
   if (ms.length && ms.every(x => x.m.status === "excused")) return "Ex";
   if (ms.length && ms.every(x => ["excused", "absent"].includes(x.m.status))) return "Absent";
   return "—";
-}
-function weekGrid(c) {
-  const w = gweekOf(c);
-  if (w == null) return '<div class="card empty">Nothing in this course yet.</div>';
-  const ws = weeksOf(c), i = ws.indexOf(w), cols = c.columns.filter(x => x.week === w);
-  if (!S.sel || !cols.some(x => x.id === S.sel.cid) || !c.students.some(s => s.id === S.sel.sid)) S.sel = desk() ? { sid: c.students[0].id, cid: cols[0].id } : null;
-  const tpl = `grid-template-columns:minmax(130px,200px) ${cols.map(col => isComp(col) && !colX(col) ? "minmax(286px,320px)" : "minmax(96px,150px)").join(" ")} 96px`;
-  let g = `<div class="row noprint" style="margin-bottom:8px"><button class="iconb" data-act="gweek" data-v="${ws[i - 1] ?? ""}" ${i > 0 ? "" : "disabled"} aria-label="Previous week">${I.l}</button><b>Week ${w}</b><button class="iconb" data-act="gweek" data-v="${ws[i + 1] ?? ""}" ${i < ws.length - 1 ? "" : "disabled"} aria-label="Next week">${I.r}</button></div>`;
-  g += `<section class="card" style="padding:8px 12px"><div class="scroll" data-keepx="wk-${S.course}-${w}"><div class="wgrid" style="${tpl}"><div class="hd" style="text-align:left">Student</div>`;
-  g += cols.map(col => `<button class="hd link" data-act="sheetcol" data-cid="${col.id}" style="color:var(--fg2);text-align:center">${esc(col.title)}<small>${KIND[col.kind] || col.kind}${col.outOf && !isComp(col) ? " · " + col.outOf : ""}${colX(col) ? " · excused" : ""}</small></button>`).join("") + `<div class="hd" style="text-align:right">Week</div>`;
-  for (const s of c.students) {
-    const cell = weekCell(c, s.id, w);
-    g += `<button class="rn link" style="color:var(--fg)" data-act="student" data-sid="${s.id}">${esc(s.name)}</button>` +
-      cols.map(col => wcellHTML(col, s, S.sel && S.sel.sid === s.id && S.sel.cid === col.id)).join("") +
-      `<div class="wc st" style="justify-content:flex-end;${cell.acc != null && cell.acc < 65 ? "color:var(--low)" : ""}">${weekVal(c, s.id, w, cell)}</div>`;
-  }
-  g += `</div></div>`;
-  // Homework still unmarked this week: one button marks the rest done, as the check-in sheet does.
-  for (const col of cols.filter(x => isComp(x) && !colX(x))) { const left = c.students.filter(st => !mark(col.id, st.id)).length;
-    if (left && left < c.students.length) g += `<div class="row wrest"><span class="small muted">${esc(col.title)}: ${c.students.length - left} of ${c.students.length} marked</span><button class="btn primary" data-act="hwrest" data-v="done" data-cid="${col.id}"${S.save === "ro" ? " disabled" : ""}>Mark the other ${left} done</button></div>`; }
-  g += `</section>`;
-  if (desk()) g += `<div class="keys noprint"><span><span class="kbd">0–9</span> score</span><span><span class="kbd">Enter</span> save, next student</span><span><span class="kbd">C</span> approve Claude's</span><span><span class="kbd">Tab</span> next column</span><span><span class="kbd">←↑↓→</span> move</span><span><span class="kbd">M</span> missing</span><span><span class="kbd">A</span> absent</span><span><span class="kbd">X</span> excused</span><span><span class="kbd">D</span><span class="kbd">P</span><span class="kbd">I</span> homework done · partial · not in</span><span><span class="kbd">N</span> note</span><span><span class="kbd">⌘Z</span> undo</span></div>`;
-  if (!desk() || !S.sel) return g;
-  const fc = findCol(S.sel.cid), st = c.students.find(s => s.id === S.sel.sid);
-  return `<div class="split"><div class="main">${g}</div><aside class="card inspector" aria-label="Edit mark"><div class="k">${esc(fc.col.title)}</div><div style="font-size:20px;font-weight:800;margin:2px 0 12px"><button class="link" style="color:var(--fg)" data-act="student" data-sid="${st.id}">${esc(st.name)}</button></div>${editorHTML(fc.col, st.id, true)}</aside></div>`;
 }
 
 /* ---------------------------------------------------------------- the mark editor */
@@ -1139,38 +1113,46 @@ function reviewGroups(open) {
   for (const [k, list] of [...byStu]) if (list.length < 2) { byStu.delete(k); const o = list[0]; if (!byCol.has(o.col.id)) byCol.set(o.col.id, []); byCol.get(o.col.id).push(o); }
   return { sure, stu: [...byStu.entries()].sort((a, b) => b[1].length - a[1].length), col: [...byCol.entries()] };
 }
+const sureOf = o => o.m.conf === "high" && o.m.status !== "nopage";
+const keysOf = list => list.map(o => o.col.id + ":" + o.st.id).join(",");
+const claudeVal = o => isScored(o.m) && o.m.pts != null ? `${o.m.pts}/${o.m.outOf || o.col.outOf}` : LABEL[o.m.status] || "—";
+// Two piles: what Claude is sure of goes through with one press, the rest is checked one at a time.
 function viewReview() {
-  const open = claudeOpen(), G = reviewGroups(open), sure = G.sure;
-  const planned = (S.d.activity || []).filter(a => a.by === "claude" && ["planned", "moved", "scored"].includes(a.did)).slice(-8).reverse();
-  const reqs = (S.d.requests || []).filter(r => r.status !== "done");
-  const nChanges = G.stu.length + G.col.length;
-  let h = head({ eyebrow: "From Claude", title: "Review",
-    lede: open.length ? `${nChanges} change${nChanges > 1 ? "s" : ""}, ${open.length} mark${open.length > 1 ? "s" : ""}. Nothing Claude writes counts until you approve it.` : "Nothing waiting to be checked." });
-  const keys = list => list.map(o => o.col.id + ":" + o.st.id).join(",");
-  const VERB = { excused: "Excused", absent: "Marked absent", missing: "Marked missing", done: "Marked done", partial: "Marked partial", notin: "Marked not in" };
-  h += `<div class="grid2"><div class="stack">`;
-  if (!open.length) h += `<section class="card empty">When Claude scores a stack of scans, the marks wait here for you.${S.d.inbox ? ` ${S.d.inbox} scan${S.d.inbox > 1 ? "s are" : " is"} in the inbox for it.` : ""}</section>`;
-  for (const [k, list] of G.stu) {
-    const o = list[0], gid = "s:" + k, isOpen = S.rgopen === gid;
-    h += `<section class="card rgc"><div class="rgh"><div><div class="kind">${esc(o.c.name)}</div><h2 class="h2">${esc(VERB[o.m.status] || LABEL[o.m.status] || o.m.status)} ${esc(o.st.name)} on ${list.length} assignments</h2>${o.m.note ? `<p class="small" style="margin:4px 0 0;color:var(--fg2)">${human(o.m.note)}</p>` : ""}</div>
-      <div class="row rga"><button class="btn sunk" data-act="rgopen" data-v="${esc(gid)}" aria-expanded="${isOpen}">${isOpen ? "Hide" : "Change"}</button><button class="btn primary" data-act="acceptset" data-keys="${esc(keys(list))}">Approve ${list.length}</button></div></div>
-      ${isOpen ? `<p class="small muted" style="margin:10px 0 6px">Click one to change it on its own.</p><div class="rchips">${list.map(x => `<button class="stchip" data-act="edit" data-sid="${x.st.id}" data-cid="${x.col.id}">${esc(x.col.title)}${x.col.week != null ? ` · wk ${x.col.week}` : ""}</button>`).join("")}</div>` : ""}</section>`;
-  }
-  for (const [cid, list] of G.col) {
-    const col = list[0].col, c = list[0].c, ok = list.filter(sure), unsure = list.filter(x => !sure(x)), gid = "c:" + cid, isOpen = S.rgopen === gid;
-    const row = o => { const p = isScored(o.m) && o.m.pts != null ? `${o.m.pts}/${o.m.outOf || col.outOf}` : LABEL[o.m.status] || "—";
-      return `<div class="rv"><b>${esc(o.st.name)}</b><b style="font-variant-numeric:tabular-nums">${esc(p)}</b><span class="why small" style="color:var(--fg2)">${human(o.m.note || "")}</span>
-        <span class="act row" style="gap:6px;justify-content:flex-end">${o.m.scan ? `<a class="btn sunk mini" href="api/file?p=${encodeURIComponent(o.m.scan)}" target="_blank" rel="noopener">Scan</a>` : ""}<button class="btn sunk mini" data-act="edit" data-sid="${o.st.id}" data-cid="${cid}">Change</button><button class="btn sunk mini" data-act="accept" data-sid="${o.st.id}" data-cid="${cid}">Approve</button></span></div>`; };
-    h += `<section class="card rgc"><div class="rgh"><div><div class="kind">${esc(KIND[col.kind] || col.kind)} · ${esc(c.name)}</div><h2 class="h2">${esc(col.title)}</h2>
-        <p class="small muted" style="margin:4px 0 0">${ok.length ? `${ok.length} Claude is sure of` : "None Claude is sure of"}${unsure.length ? ` · ${unsure.length} to check yourself` : ""}</p></div>
-      ${ok.length ? `<div class="row rga">${ok.length ? `<button class="btn sunk" data-act="rgopen" data-v="${esc(gid)}" aria-expanded="${isOpen}">${isOpen ? "Hide" : "Show the " + ok.length}</button>` : ""}<button class="btn primary" data-act="acceptset" data-keys="${esc(keys(ok))}">Approve ${ok.length}</button></div>` : ""}</div>
-      ${isOpen ? `<div style="margin-top:8px">${ok.map(row).join("")}</div>` : ""}
-      ${unsure.length ? `<div class="unsure"><div class="uh">Check ${unsure.length === 1 ? "this one" : "these " + unsure.length} yourself</div>${unsure.map(row).join("")}</div>` : ""}</section>`;
-  }
-  h += `</div><div class="stack"><section class="card"><h2 class="h2">What Claude did</h2>${planned.map(a => `<div class="logr"><div><b>${esc(a.did === "planned" ? "Planned" : a.did === "scored" ? "Scored" : "Moved")}</b> · ${human(a.what || "")}</div><div class="small muted">${esc(new Date(a.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }))}${a.n ? ` · ${a.n} change${a.n > 1 ? "s" : ""}` : ""}</div></div>`).join("") || '<div class="small muted">Nothing yet.</div>'}</section>
-    <section class="card"><h2 class="h2">Waiting for Claude</h2>${reqs.map(r => `<div class="logr"><div><b>${esc(r.label || r.key)}</b></div><div class="small muted">“${esc(r.text)}”</div></div>`).join("") || '<div class="small muted">No notes waiting.</div>'}
-      <p class="small muted" style="margin:10px 0 0">${S.d.inbox ? `${S.d.inbox} scan${S.d.inbox > 1 ? "s" : ""} in the inbox. ` : ""}Claude reads these first the next time it works in the folder.</p></section></div></div>`;
-  return h;
+  const open = claudeOpen(), ready = open.filter(sureOf), check = open.filter(o => !sureOf(o));
+  let h = headRow("Review", "", `<button class="iconb" data-act="sheet" data-v="claudelog" aria-label="What Claude did" title="What Claude did">${I.history}</button>`);
+  if (!open.length) return h + `<section class="card empty"><b>Nothing to check</b>${S.d.inbox ? `<div class="small muted">${S.d.inbox} scan${S.d.inbox > 1 ? "s" : ""} waiting for Claude</div>` : ""}</section>`;
+  const id = o => o.col.id + ":" + o.st.id;
+  // Approving one opens the one that took its place, not the top of the list again.
+  if (S.rsel !== "" && !check.some(o => id(o) === S.rsel)) S.rsel = check.length ? id(check[Math.min(S.rix || 0, check.length - 1)]) : null;
+  if (S.rsel === "" && desk() && check.length) S.rsel = id(check[0]);
+  S.rix = Math.max(0, check.findIndex(o => id(o) === S.rsel));
+  const readyCard = ready.length ? `<section class="card rdy"><div class="rdyh"><button class="rdyn" data-act="sheet" data-v="ready" aria-label="See the ${ready.length} ready marks"><b>${ready.length}</b><span>Ready</span>${I.r}</button><button class="btn primary" data-act="acceptset" data-keys="${esc(keysOf(ready))}"${S.save === "ro" ? " disabled" : ""}>${I.check}Approve all</button></div>
+    ${check.length ? `<div class="share" aria-hidden="true"><i style="flex:${ready.length}"></i><i class="am" style="flex:${check.length}"></i></div>` : ""}</section>` : "";
+  const btns = o => `<button class="btn sunk" data-act="edit" data-sid="${o.st.id}" data-cid="${o.col.id}">Change</button><button class="btn primary" data-act="accept" data-sid="${o.st.id}" data-cid="${o.col.id}"${S.save === "ro" ? " disabled" : ""}>Approve</button>`;
+  const scan = o => o.m.scan ? `api/file?p=${encodeURIComponent(o.m.scan)}` : "";
+  const why = o => o.m.note ? `<p class="why">${human(o.m.note)}</p>` : "";
+  const list = check.length ? `<h2 class="h2 tck">To check<span class="nb">${check.length}</span></h2><section class="card rows">${check.map(o => { const on = id(o) === S.rsel;
+    return `<div class="ck${on ? " on" : ""}"><button class="ckh" data-act="rsel" data-v="${esc(id(o))}" ${desk() ? `aria-pressed="${on}"` : `aria-expanded="${on}"`}><span><b>${esc(o.st.name)}</b><small>${esc(o.col.title)}</small></span><b class="ckv">${esc(claudeVal(o))}</b></button>
+      ${on && !desk() ? `${why(o)}<div class="ckb">${scan(o) ? `<a class="btn sunk" href="${scan(o)}" target="_blank" rel="noopener">Scan</a>` : ""}${btns(o)}</div>` : ""}</div>`; }).join("")}</section>` : "";
+  const o = desk() && check.find(x => id(x) === S.rsel);
+  const pic = o && scan(o) ? /\.(png|jpe?g|webp|gif)$/i.test(o.m.scan) ? `<a class="rscan" href="${scan(o)}" target="_blank" rel="noopener"><img src="${scan(o)}" alt="${esc(o.st.name)}'s scan"></a>` : `<a class="btn sunk" href="${scan(o)}" target="_blank" rel="noopener">${I.open}Scan</a>` : "";
+  const detail = o ? `<section class="card rdet"><div class="rdyh"><div><h2>${esc(o.st.name)}</h2><small>${esc(o.col.title)}</small></div><b class="big">${esc(claudeVal(o))}</b></div>${pic}${why(o)}<div class="ckb">${btns(o)}</div></section>` : "";
+  return h + `<div class="rsplit${detail ? "" : " one"}"><div class="rleft">${readyCard}${list}</div>${detail}</div>`;
+}
+// Everything behind the Ready number, grouped by change, so any of it can still be opened and altered.
+function readyGroups() {
+  const G = reviewGroups(claudeOpen().filter(sureOf));
+  const VERB = { excused: "Excused", absent: "Absent", missing: "Missing", done: "Done", partial: "Partial", notin: "Not in" };
+  const group = (gid, kind, title, list, body) => { const isOpen = S.rgopen === gid;
+    return `<section class="card rgc"><div class="rgh"><div><div class="kind">${esc(kind)}</div><h2 class="h2">${title}</h2></div><div class="row rga"><button class="btn sunk" data-act="rgopen" data-v="${esc(gid)}" aria-expanded="${isOpen}">${isOpen ? "Hide" : "Show"}</button><button class="btn primary" data-act="acceptset" data-keys="${esc(keysOf(list))}">Approve ${list.length}</button></div></div>${isOpen ? body() : ""}</section>`; };
+  return G.stu.map(([k, list]) => { const o = list[0];
+    return group("s:" + k, o.c.name, `${esc(o.st.name)} · ${esc(VERB[o.m.status] || LABEL[o.m.status] || o.m.status)} on ${list.length}`, list, () => `${o.m.note ? `<p class="why">${human(o.m.note)}</p>` : ""}<div class="rchips">${list.map(x => `<button class="stchip" data-act="edit" data-sid="${x.st.id}" data-cid="${x.col.id}">${esc(x.col.title)}</button>`).join("")}</div>`); }).join("") +
+    G.col.map(([cid, list]) => group("c:" + cid, `${KIND[list[0].col.kind] || list[0].col.kind} · ${list[0].c.name}`, esc(list[0].col.title), list, () => list.map(o => `<div class="rv"><b>${esc(o.st.name)}</b><b>${esc(claudeVal(o))}</b><span class="why small">${human(o.m.note || "")}</span><span class="act row" style="gap:6px;justify-content:flex-end">${o.m.scan ? `<a class="btn sunk mini" href="api/file?p=${encodeURIComponent(o.m.scan)}" target="_blank" rel="noopener">Scan</a>` : ""}<button class="btn sunk mini" data-act="edit" data-sid="${o.st.id}" data-cid="${cid}">Change</button></span></div>`).join(""))).join("");
+}
+function claudeLog() {
+  const did = (S.d.activity || []).filter(a => a.by === "claude" && ["planned", "moved", "scored"].includes(a.did)).slice(-8).reverse(), reqs = (S.d.requests || []).filter(r => r.status !== "done");
+  return `${reqs.length ? `<h3 class="h2">Waiting for Claude</h3>${reqs.map(r => `<div class="logr"><div><b>${esc(r.label || r.key)}</b></div><div class="small muted">“${esc(r.text)}”</div></div>`).join("")}` : ""}${S.d.inbox ? `<div class="logr"><b>${S.d.inbox} scan${S.d.inbox > 1 ? "s" : ""} in the inbox</b></div>` : ""}
+    <h3 class="h2"${reqs.length || S.d.inbox ? ' style="margin-top:20px"' : ""}>Done</h3>${did.map(a => `<div class="logr"><div><b>${esc(a.did === "planned" ? "Planned" : a.did === "scored" ? "Scored" : "Moved")}</b> · ${human(a.what || "")}</div><div class="small muted">${esc(new Date(a.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }))}</div></div>`).join("") || '<div class="small muted">Nothing yet</div>'}`;
 }
 
 /* ---------------------------------------------------------------- sheets */
@@ -1195,6 +1177,30 @@ function renderSheet() {
     const nav = `<div class="row" style="margin-bottom:12px"><button class="btn sunk" data-act="editnav" data-sid="${prev.id}">← ${esc(first(prev.name))}</button><button class="btn sunk" data-act="editnav" data-sid="${next.id}">${esc(first(next.name))} →</button><button class="link" style="margin-left:auto" data-act="student" data-sid="${s.sid}">Open ${esc(first(f.s.name))}'s page</button></div>`;
     html = sheetFrame(`${s.week != null ? "Week " + s.week : esc(short(cols[0] && cols[0].title))} · ${esc(f.c.name)}`, esc(f.s.name), nav + savePill() + `<div style="height:12px"></div>` + cols.map(col => editorHTML(col, s.sid)).join(""),
       s.week != null && S.save !== "ro" ? `<button class="btn sunk" style="width:100%" data-act="weekabs" data-sid="${s.sid}" data-week="${s.week}">Mark ${esc(first(f.s.name))} absent for all week ${s.week} work</button>` : "");
+  } else if (s.t === "collect" || s.t === "prints" || s.t === "lesson") {
+    const it = dayList(S.day).find(x => x.k === s.cls); if (!it) { S.sheet = null; host.innerHTML = ""; return; }
+    const d = planDay(s.cls, S.day) || {}, names = !desk() || S.gradesOpen;
+    html = s.t === "collect" ? sheetFrame(esc(it.c.name), "Homework", hwBox(s.cls, S.day, names))
+      : s.t === "prints" ? sheetFrame(esc(it.c.name), "Print", printList(printsOf(d)) + filesBox(s.cls, handFor(s.cls, S.day), printsOf(d)))
+      : sheetFrame(esc(it.c.name), rich(d.focus || it.c.name), `${planUnit(s.cls) ? `<div class="unit">${esc(planUnit(s.cls))}</div>` : ""}${d.sub ? `<p class="sub">${rich(d.sub)}</p>` : ""}${watchList(d)}${noteBox(it)}`);
+  } else if (s.t === "add") {
+    html = sheetFrame("Grades", "Add", `<div class="addl">${[["newcol", "TEST", I.pencil, "Test"], ["newcol", "HW", I.check, "Homework"], ["scan", "", I.cam, "Scan"]].map(([a, v, i, t]) => `<button class="btn sunk block" data-act="${a}" data-v="${v}">${i}${t}</button>`).join("")}</div>`);
+  } else if (["average", "owes", "pickcol"].includes(s.t)) {
+    const c = courseOf(S.course); if (!c) { S.sheet = null; host.innerHTML = ""; return; }
+    if (s.t === "average") { const cg = classGrade(c), w = weights(), pc = v => v != null ? fmt(v) + "%" : "—";
+      html = sheetFrame(esc(c.name), "Average", `<div class="glrow"><span>Grade</span><b>${pc(cg.grade)}</b></div><div class="glrow"><span>Tests, worth ${w.tests}</span><b>${pc(cg.tests)}</b></div><div class="glrow"><span>Homework, worth ${w.homework}</span><b>${pc(cg.homework)}</b></div>
+        <p class="policy">Homework is ${w.completion}% done and ${w.accuracy}% right when it has a score, done alone when it doesn't. Tests count over the whole test. Worksheets, sub days, extra practice and exit tickets show here but never count. Absent and excused are left out, never zero.</p>`); }
+    else if (s.t === "owes") { const owe = owesOf(c);
+      html = sheetFrame(esc(c.name), "Missing", owe.map(r => `<div class="owe"><button class="link" data-act="student" data-sid="${r.s.id}"><b>${esc(r.s.name)}</b><span class="low">${r.m.length}</span></button><div class="rchips">${r.m.map(x => { const col = x.col || x; return `<button class="stchip" data-act="edit" data-sid="${r.s.id}" data-cid="${col.id}">${esc(col.title)}</button>`; }).join("")}</div></div>`).join("") || '<div class="empty">Nothing missing</div>',
+        desk() && owe.length ? `<button class="btn primary block" data-act="asgmiss">Open in Marks</button>` : ""); }
+    else { const cols = byWeek(c).reverse(), cur = S.mcol || (latestCol(byWeek(c)) || {}).id;
+      html = sheetFrame(esc(c.name), "Assignments", `<div class="rows">${cols.map(col => `<button class="srow" data-act="mcol" data-cid="${col.id}" aria-pressed="${col.id === cur}"><b>${esc(col.title)}</b><span class="m">${esc(colWhen(col))}</span></button>`).join("")}</div>`,
+        cur ? `<button class="btn sunk block" data-act="sheetcol" data-cid="${cur}">Open the whole sheet</button>` : ""); }
+  } else if (s.t === "ready") {
+    const g = readyGroups(); if (!g) { S.sheet = null; host.innerHTML = ""; return; }
+    html = sheetFrame("Review", "Ready", `<div class="stack">${g}</div>`);
+  } else if (s.t === "claudelog") {
+    html = sheetFrame("Review", "What Claude did", claudeLog());
   } else if (s.t === "score") {
     const it = dayList(S.day).find(x => x.k === s.cls), d = planDay(s.cls, S.day) || {}, c = courseOf(it.c.course);
     const colId = `xt-${it.c.course}-${(planDays().find(x => x.key === S.day) || {}).iso}`;
@@ -1352,9 +1358,8 @@ document.addEventListener("click", e => {
     case "cls": S.cls = v; render(); break;
     case "openday": go("today", { day: t.dataset.day, cls: t.dataset.cls }); break;
     case "grades-toggle": S.gradesOpen = !S.gradesOpen; LS.set("btb.grades", S.gradesOpen ? "1" : "0"); render(); break;
-    case "course": S.course = v; S.sel = null; S.gweek = null; render(); break;
-    case "gmode": S.gmode = v; LS.set("btb.gmode", v); render(); break;
-    case "gweek": if (v !== "") { S.gweek = +v; S.sel = null; render(); } break;
+    case "course": S.course = v; S.sel = null; S.mcol = null; render(); break;
+    case "gmode": S.gmode = v; S.mcol = null; LS.set("btb.gmode", v); render(); break;
     case "weeknav": if (v !== "") { S.week = +v; load(); } break;
     case "wtab": S.wtab = v; render(); break;
     case "lib": S.lib = v; render(); break;
@@ -1405,14 +1410,22 @@ document.addEventListener("click", e => {
       api("PUT", "api/profile", { sid, data, force: true }).then(j => { S.d.profiles[sid] = j.profile; S.editProfile = false; settle(); render(); }).catch(err => toast("Couldn't save: " + err.message)); break; }
     case "prepfold": S.prepOpen = !S.prepOpen; render(); break;
     case "scrollto": { const el = document.getElementById(v); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); break; }
-    case "gpolicy": S.gpolicy = !S.gpolicy; render(); break;
     case "rgopen": S.rgopen = S.rgopen === v ? null : v; render(); break;
     case "acceptset": { const items = String(t.dataset.keys || "").split(",").filter(Boolean).map(k => { const [c1, s1] = k.split(":"); return { col: colOf(c1), sid: s1, patch: { checked: true } }; }).filter(x => x.col && isClaude(mark(x.col.id, x.sid)));
       writeMarks(items, { toast: `${items.length} approved` }); break; }
-    case "jump": { const el = document.getElementById("step-" + v); if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); break; }
+    // Hold a step on the card. Tapping it again, or the step running now, lets go.
+    case "jump": { const it = dayList(S.day).find(x => x.k === S.cls), li = liveInfo(S.day).live, d = it && planDay(it.k, S.day), off = it ? nowMin() - it.start : 0;
+      const now = it && li && li.k === it.k ? rail(it.c, d || {}).find(s => off >= s.from && off < s.to) : null, at = now ? now.k : null;
+      S.step = v === at || (S.step && S.step.k === v) ? null : { day: S.day, cls: S.cls, k: v, at }; render(); if (!desk()) window.scrollTo({ top: 0, behavior: "smooth" }); break; }
+    case "collect": case "prints": case "lesson": openSheet({ t: t.dataset.act, cls: t.dataset.cls }); break;
+    case "add": openSheet({ t: "add" }); break;
+    case "sheet": openSheet({ t: v }); break;
+    case "mcol": if (cid) { S.mcol = cid; if (S.sheet) closeSheet(); render(); } break;
+    case "mfilt": if (S.mfilt || S.akind !== "all" || S.amiss) { S.mfilt = false; S.amiss = false; S.akind = "all"; LS.set("btb.akind", "all"); } else S.mfilt = true; render(); break;
+    case "rsel": S.rsel = !desk() && S.rsel === v ? "" : v; render(); break;
     case "akind": S.akind = v; LS.set("btb.akind", v); render(); break;
     case "amiss": S.amiss = !S.amiss; render(); break;
-    case "asgmiss": S.gmode = "asg"; S.amiss = true; LS.set("btb.gmode", "asg"); render(); window.scrollTo(0, 0); break;
+    case "asgmiss": S.gmode = "marks"; S.amiss = true; S.akind = "all"; LS.set("btb.gmode", "marks"); if (S.sheet) closeSheet(); render(); window.scrollTo(0, 0); break;
     case "qscore": openSheet({ t: "qscore", cid }); break;
     case "qstat": { const col = colOf(cid), m = mark(cid, sid) || {}, f = findStudent(sid); if (m.status === v) break;
       writeMark(col, sid, { status: v }, { toast: `${first(f && f.s.name)} · ${LABEL[v]} · saved` }); break; }
@@ -1486,11 +1499,13 @@ document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); undo(); return; }
   if (typing || S.sheet || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key.toLowerCase() === "g" && S.view === "today" && desk()) { S.gradesOpen = !S.gradesOpen; LS.set("btb.grades", S.gradesOpen ? "1" : "0"); render(); return; }
-  if (!(S.view === "grades" && S.gmode === "week" && desk() && S.sel)) return;
-  const c = courseOf(S.course), w = gweekOf(c), cols = c.columns.filter(x => x.week === w);
-  let r = c.students.findIndex(s => s.id === S.sel.sid), k = cols.findIndex(x => x.id === S.sel.cid);
+  if (!(S.view === "grades" && S.gmode === "marks" && desk() && S.sel)) return;
+  const c = courseOf(S.course); if (!c) return;
+  const cols = marksCols(c), rows = marksRows(c, cols);
+  let r = rows.findIndex(s => s.id === S.sel.sid), k = cols.findIndex(x => x.id === S.sel.cid);
+  if (r < 0 || k < 0) return;
   const col = cols[k], sid = S.sel.sid, m = mark(col.id, sid);
-  const move = (dr, dk) => { r = Math.max(0, Math.min(c.students.length - 1, r + dr)); k = Math.max(0, Math.min(cols.length - 1, k + dk)); S.sel = { sid: c.students[r].id, cid: cols[k].id }; S.buf = ""; render(); };
+  const move = (dr, dk) => { r = Math.max(0, Math.min(rows.length - 1, r + dr)); k = Math.max(0, Math.min(cols.length - 1, k + dk)); S.sel = { sid: rows[r].id, cid: cols[k].id }; S.buf = ""; render(); };
   const commit = () => { if (S.buf !== "") { const n = Number(S.buf); S.buf = ""; if (n >= 0) { if (isComp(col)) return; setPts(col, sid, n); } } };
   const key = e.key;
   const at = document.activeElement;
