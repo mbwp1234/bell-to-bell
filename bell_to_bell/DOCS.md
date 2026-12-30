@@ -70,4 +70,4 @@ the column's and the mark's `outOf`), summed across tests. A homework is complet
 `partial` ½, `notin` 0) mixed with accuracy (`pts / outOf`) by `completion : accuracy`; with no
 `pts` it counts on completion alone. `absent`, `excused`, `nopage` and no mark are left out, never
 zero. A `missing` test is left out of the average and counted as missing. `CW`, `SUB`, `XP` and
-`XT` are shown and never counted.
+`XT` are shown and never counted. A mark Claude scored counts once the teacher approves it.

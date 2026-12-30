@@ -1,3 +1,12 @@
+## 0.14.0
+- A mark Claude scored counts toward a grade only after you approve it.
+- Two quick changes to the same mark no longer clash with each other.
+- Undo puts a mark back exactly as it was, and "absent for the week" fills only the blanks and undoes in one step.
+- Enter and Tab move around the week grid without approving anything. C approves one of Claude's marks.
+- Notes are kept while the page updates, and sent once the connection is back. The save pill says so while anything is waiting.
+- A damaged requests, prep or changes file is left alone instead of being replaced by an empty one.
+- Assignments opens with the names in view. Check-in headings line up with their buttons. A page printed from a dark theme prints light.
+
 ## 0.13.0
 - The same bar as every other house app: Home on the left, Today, Week, Grades and Students in the middle, Apps on the right. On a desk it is a rail down the left, so the sections are no longer listed twice.
 - Home goes back to the page you came from.
