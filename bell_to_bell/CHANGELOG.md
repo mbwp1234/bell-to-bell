@@ -1,3 +1,10 @@
+## 0.15.0
+- Today shows one step large, the one happening now. Tap another step to hold it, tap it again to come back. Collecting work, printing and the full lesson are one tap away.
+- Grades has two views. Overview shows the class average, what is owed and what needs a check. Marks shows one assignment at a time on a phone and the whole grid on a wide screen, with a filter.
+- One Add button for assignments, homework and scores.
+- Review splits Claude's scores into ready to approve together and to check one at a time. The badge counts only the ones to check.
+- Fewer words, borders and colors throughout. Amber now only means something needs you.
+
 ## 0.14.0
 - A mark Claude scored counts toward a grade only after you approve it.
 - Two quick changes to the same mark no longer clash with each other.

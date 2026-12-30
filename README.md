@@ -6,8 +6,9 @@ A Home Assistant app that puts a classroom day planner and a gradebook in one si
   small group, exit ticket…), with the live step marked. The small group is picked from the gradebook.
 - **Week**: every class at a glance, a prep checklist shared across devices, and a library of
   warm-up games and prompts.
-- **Grades**: a week-by-week grid, a one-week grid you can type into, one page per assignment
-  (problem-by-problem, reteach notes) and one per student (printable for a conference).
+- **Grades**: an overview of the class, every mark in a grid you can type into (one assignment at a
+  time on a phone), one page per assignment (problem-by-problem, reteach notes) and one per student
+  (printable for a conference).
 - **Saves as you go**: every tap writes one mark to its own file. Edits queue on the device when the
   storage is unreachable, conflicting edits ask instead of overwriting, and there is undo.
 - **Hidden by default on a big screen**: on a desktop the grades stay closed until you press **G**,

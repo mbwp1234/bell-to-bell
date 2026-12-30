@@ -197,8 +197,8 @@ try {
 // a plan day's print list is rendered on the day card, as a list, through rich()
 {
   const src = fs.readFileSync(path.join(ROOT, "bell_to_bell/www/app.js"), "utf8");
-  ok(/const prints = Array\.isArray\(d\.print\)/.test(src), "print list read from the plan day");
-  ok(src.includes("${filesBox(it.k, hand, prints)}${print}${hwBox("), "print list placed in the side column, under the worksheet");
+  ok(/const printsOf = .*d\.print/.test(src), "print list read from the plan day");
+  ok(src.includes('data-act="prints"') && /s\.t === "prints"/.test(src) && (src.match(/printList\(/g) || []).length >= 2, "print list opens from its Today tile");
   ok(fs.readFileSync(path.join(ROOT, "bell_to_bell/www/index.html"), "utf8").includes(".printbox{"), "print list styled");
 }
 { // In the HA app on a phone: HA's bar goes, the page draws the sidebar button (HA's app-frame protocol)
@@ -219,7 +219,7 @@ try {
 // homework prompts are wired into Today, the week and the sheets
 {
   const src = fs.readFileSync(path.join(ROOT, "bell_to_bell/www/app.js"), "utf8");
-  ok(src.includes("${print}${hwBox(it.k, S.day, showNames)}${exitBtn}"), "homework box placed in the side column");
+  ok(src.includes('"collect"') && /hwBox\(/.test(src.slice(src.indexOf('s.t === "collect"'), src.indexOf('s.t === "collect"') + 900)), "homework box opens from its Today tile");
   for (const t of ['s.t === "hwin"', 's.t === "hwnew"', 'case "hwin":', 'case "hwnew":', 'case "hwset":', 'case "hwrest":', 'case "hwsave":']) ok(src.includes(t), "homework wiring: " + t);
   ok(/rest = f\.c\.students\.filter\(st => !mark\(cid, st\.id\)\)/.test(src), "'the rest' only touches students with no mark yet");
   ok(/showNames \? t\.out\.map/.test(src), "names of who owes homework only show when grades may");
@@ -266,8 +266,19 @@ try {
   const src = fs.readFileSync(path.join(ROOT, "bell_to_bell/www/app.js"), "utf8");
   for (const t of ['case "hwedit":', 'case "hwesave":', 'case "hwedel":', 's.t === "hwedit"', 'case "jump":', 'case "qscore":', 'case "qstat":', 'case "newcol":', 'case "colsave":', 'case "snote":', 'case "snsave":', 'case "sndel":', 'case "copynotes":', 'case "akind":', 'case "asgmiss":', 't.dataset.cnote', 's.t === "qscore"', 's.t === "newcol"', 's.t === "snote"'])
     ok(src.includes(t), "wiring: " + t);
-  ok(src.includes("${noteBox(it)}</section>") && src.includes("h += glance(c);") && src.includes('return h + asgGrid(c);') && src.includes("h += notesSection(c, st);"), "notes box, glance, grid and student notes are all called, not just defined");
-  ok(src.includes("${worksheetDock(it.k, hand)}"), "phone worksheet button is placed");
+  // called from somewhere, not just defined
+  for (const f of ["noteBox", "notesSection", "asgGrid", "markList", "overview", "weekBar", "owesOf", "exitCount", "paperPlan", "printList", "readyGroups", "claudeLog", "claudeVal"])
+    ok((src.match(new RegExp("\\b" + f + "\\(", "g")) || []).length >= 2, "called, not just defined: " + f);
+  for (const f of ["worksheetDock", "watchDock", "glance", "weekGrid", "slipping"]) ok(!new RegExp("\\b" + f + "\\b").test(src), "the old layout is gone: " + f);
+  // every button does something, and every sheet that is opened has a body
+  const handled = new Set([...src.matchAll(/case "([\w-]+)"/g)].map(m => m[1]));
+  const acts = [...new Set([...src.matchAll(/data-act="([\w-]+)"/g)].map(m => m[1]))], dead = acts.filter(a => !handled.has(a) && !src.includes(`dataset.act === "${a}"`));
+  ok(acts.length > 40 && !dead.length, "every data-act has a handler" + (dead.length ? ": " + dead : ""));
+  const bodies = new Set([...src.matchAll(/s\.t === "(\w+)"/g)].map(m => m[1]).concat([...src.matchAll(/\[([^\]]+)\]\.includes\(s\.t\)/g)].flatMap(m => m[1].match(/\w+/g))));
+  const opened = [...src.matchAll(/openSheet\(\{ t: "(\w+)"/g)].map(m => m[1]).concat("collect", "prints", "lesson", [...src.matchAll(/data-act="sheet" data-v="(\w+)"/g)].map(m => m[1]));
+  const blank = [...new Set(opened)].filter(t => !bodies.has(t));
+  ok(opened.length > 12 && !blank.length, "every sheet that opens has a body" + (blank.length ? ": " + blank : ""));
+  ok(/const nReview = .*filter\(o => !sureOf\(o\)\)/.test(src) && src.includes('...(anyReview() ||'), "the Review badge counts marks to check; the tab shows while anything is open");
   ok(fs.readFileSync(path.join(ROOT, "bell_to_bell/config.yaml"), "utf8").includes("panel_title: Bell to Bell"), "sidebar says Bell to Bell");
 }
 
