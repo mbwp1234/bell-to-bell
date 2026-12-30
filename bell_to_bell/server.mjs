@@ -189,6 +189,7 @@ async function body(req) {
   try { return JSON.parse(b.toString("utf8") || "{}"); } catch { throw Object.assign(new Error("bad_json"), { code: 400 }); }
 }
 const bad = msg => Object.assign(new Error(msg), { code: 400 });
+const week = b => Number.isInteger(b.week) ? b.week : null;
 const isObj = v => v && typeof v === "object" && !Array.isArray(v);
 const str = (v, n) => typeof v === "string" ? v.slice(0, n) : undefined;
 function who(req) { const v = req.headers["x-remote-user-display-name"] || req.headers["x-remote-user-name"]; return v ? String(v).slice(0, 80) : "teacher"; }
@@ -199,6 +200,7 @@ async function log(entry) {
 /* ---------------- marks ---------------- */
 const STATUS = new Set(["scored", "late", "missing", "absent", "excused", "nopage", "done", "partial", "notin"]);
 function applyPatch(cur, patch) {
+  if (!Object.keys(patch).length) return cur;
   const next = { ...(cur || {}) };
   for (const [k, v] of Object.entries(patch)) {
     if (k === "status") { if (!STATUS.has(v)) throw bad("bad_status"); next.status = v; }
@@ -216,12 +218,19 @@ function applyPatch(cur, patch) {
   next.at = new Date().toISOString();
   return next;
 }
+// Undo puts a mark back exactly as it was, Claude's included.
+function wholeMark(m) {
+  if (m === null) return null;
+  if (!isObj(m) || JSON.stringify(m).length > 8000 || (m.status !== undefined && !STATUS.has(m.status))) throw bad("bad_mark");
+  for (const k of ["pts", "outOf"]) if (m[k] != null && !(Number.isFinite(m[k]) && m[k] >= 0 && m[k] <= 1000)) throw bad("bad_number");
+  return m;
+}
 // Each op is one student's mark in one assignment. It names the hash of the mark it was
 // made against; if the file moved under it (another device, or Claude), that op alone is
 // refused with the current mark and every other op still lands.
 async function markOps(ops, by) {
   if (!Array.isArray(ops) || !ops.length || ops.length > 400) throw bad("bad_ops");
-  for (const o of ops) if (!isObj(o) || !ID.test(o.col || "") || !ID.test(o.sid || "") || !(o.del || isObj(o.patch))) throw bad("bad_op");
+  for (const o of ops) if (!isObj(o) || !ID.test(o.col || "") || !ID.test(o.sid || "") || !(o.del || "set" in o || isObj(o.patch))) throw bad("bad_op");
   return serial(async () => {
     const results = [], files = {};
     for (const o of ops) {
@@ -230,8 +239,8 @@ async function markOps(ops, by) {
       if (!isObj(doc.students)) doc.students = {};
       const cur = doc.students[o.sid] || null;
       if (!o.force && o.base !== undefined && o.base !== markHash(cur)) { results.push({ ok: false, conflict: true, col: o.col, sid: o.sid, mark: cur, hash: markHash(cur) }); continue; }
-      if (o.del) delete doc.students[o.sid];
-      else doc.students[o.sid] = applyPatch(cur, o.patch);
+      const next = o.del ? null : applyPatch("set" in o ? wholeMark(o.set) : cur, o.patch || {});
+      if (next) doc.students[o.sid] = next; else delete doc.students[o.sid];
       doc._dirty = true;
       results.push({ ok: true, col: o.col, sid: o.sid, mark: doc.students[o.sid] || null, hash: markHash(doc.students[o.sid]) });
     }
@@ -261,7 +270,7 @@ async function ensureExitTicket(b) {
     const c = await readJSON(file);
     if (!c || !Array.isArray(c.columns)) throw Object.assign(new Error("no_such_course"), { code: 404 });
     if (!c.columns.some(x => x.id === id)) {
-      c.columns.push({ id, week: Number.isFinite(+b.week) ? +b.week : null, kind: "XT", title: str(b.title, 120) || "Exit ticket",
+      c.columns.push({ id, week: week(b), kind: "XT", title: str(b.title, 120) || "Exit ticket",
                        due: b.date, outOf: 2, q: str(b.q, 600) || undefined, a: str(b.a, 400) || undefined });
       await writeJSON(file, c);
     }
@@ -279,7 +288,7 @@ async function addHomework(b, by) {
     const file = path.join(COURSES, b.course + ".json");
     const c = await readJSON(file);
     if (!c || !Array.isArray(c.columns)) throw Object.assign(new Error("no_such_course"), { code: 404 });
-    const col = { id, week: Number.isFinite(+b.week) ? +b.week : null, kind: "HW", title, assigned: b.assigned, due: b.due, outOf: null };
+    const col = { id, week: week(b), kind: "HW", title, assigned: b.assigned, due: b.due, outOf: null };
     c.columns.push(col);
     await writeJSON(file, c);
     return col;
@@ -328,7 +337,7 @@ async function addTest(b, by) {
     const file = path.join(COURSES, b.course + ".json");
     const c = await readJSON(file);
     if (!c || !Array.isArray(c.columns)) throw Object.assign(new Error("no_such_course"), { code: 404 });
-    const col = { id, week: Number.isFinite(+b.week) ? +b.week : null, kind: "TEST", title, due: b.due, outOf };
+    const col = { id, week: week(b), kind: "TEST", title, due: b.due, outOf };
     c.columns.push(col);
     await writeJSON(file, c);
     return col;
@@ -368,7 +377,7 @@ async function classNote(b, by) {
     const text = (str(b.text, 4000) || "").trim(), i = doc.notes.findIndex(x => x.date === b.date);
     if (!text) { if (i >= 0) doc.notes.splice(i, 1); }
     else {
-      const entry = { date: b.date, week: Number.isFinite(+b.week) ? +b.week : null, day: /^[a-z]{3}$/.test(b.day || "") ? b.day : null, text, by, at: new Date().toISOString() };
+      const entry = { date: b.date, week: week(b), day: /^[a-z]{3}$/.test(b.day || "") ? b.day : null, text, by, at: new Date().toISOString() };
       if (i >= 0) doc.notes[i] = entry; else doc.notes.push(entry);
       doc.notes.sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
     }
@@ -391,7 +400,7 @@ async function profilePut(b, by) {
 async function prepTick(b) {
   if (!Number.isInteger(b.week) || !ID.test(b.id || "")) throw bad("bad_prep");
   return serial(async () => {
-    const s = (await readJSON(PREP).catch(() => null)) || {};
+    const s = (await readJSON(PREP)) || {};
     const k = "week-" + b.week; s[k] = s[k] || {};
     if (b.on) s[k][b.id] = new Date().toISOString(); else delete s[k][b.id];
     await writeJSON(PREP, s); return s;
@@ -400,7 +409,7 @@ async function prepTick(b) {
 async function override(b) {
   if (!Number.isInteger(b.week) || !ID.test(b.cls || "") || !/^[a-z]{3}$/.test(b.day || "") || !(b.warmup === null || ID.test(b.warmup || ""))) throw bad("bad_override");
   return serial(async () => {
-    const s = (await readJSON(OVERRIDES).catch(() => null)) || {};
+    const s = (await readJSON(OVERRIDES)) || {};
     const k = `week-${b.week}/${b.cls}/${b.day}`;
     if (b.warmup === null) delete s[k]; else s[k] = { warmup: b.warmup, at: new Date().toISOString() };
     await writeJSON(OVERRIDES, s); return s;
@@ -409,7 +418,7 @@ async function override(b) {
 async function request(b, by) {
   if (!/^[A-Za-z0-9/_-]{1,80}$/.test(b.key || "")) throw bad("bad_key");
   return serial(async () => {
-    const doc = (await readJSON(REQUESTS).catch(() => null)) || { items: [] };
+    const doc = (await readJSON(REQUESTS)) || { items: [] };
     if (!Array.isArray(doc.items)) doc.items = [];
     const text = str(b.text, 2000) || "";
     const i = doc.items.findIndex(x => x.key === b.key && x.status !== "done");

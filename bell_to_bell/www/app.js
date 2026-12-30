@@ -46,10 +46,13 @@ const S = {
   gmode: LS.get("btb.gmode", "all"), gweek: null, sel: null, buf: "", sheet: null,
   filter: "all", sort: "name", showAll: false, wtab: "plan", lib: "games", week: null,
   gradesOpen: LS.get("btb.grades", "0") === "1", editProfile: false, akind: LS.get("btb.akind", "all"), amiss: false,
-  q: [], flushing: false, save: "saved", savedAt: null, undo: [], conflicts: [], pending: false, lastLive: undefined, error: null
+  q: [], nq: [], drafts: {}, flushing: false, sending: false, save: "saved", savedAt: null, undo: [], conflicts: [], pending: false, lastLive: undefined, error: null
 };
-try { S.q = JSON.parse(LS.get("btb.q", "[]")) || []; } catch { S.q = []; }
-const saveQ = () => LS.set("btb.q", JSON.stringify(S.q));
+const stored = k => { try { return JSON.parse(LS.get(k, "[]")) || []; } catch { return []; } };
+// An edit saved mid-flight comes back as waiting; `del` is how versions before 0.14 stored an undo to nothing.
+S.q = stored("btb.q").map(({ inflight, del, ...o }) => del ? { ...o, set: null } : o);
+S.nq = stored("btb.nq"); for (const n of S.nq) S.drafts[n.key] = n.text;
+const saveQ = () => LS.set("btb.q", JSON.stringify(S.q)), saveNq = () => LS.set("btb.nq", JSON.stringify(S.nq));
 
 async function api(method, p, body, headers = {}) {
   const bin = body instanceof ArrayBuffer;
@@ -71,7 +74,7 @@ async function load() {
     if (!S.cls || !dayList(S.day).some(x => x.k === S.cls)) S.cls = defaultCls(S.day);
     if (!S.course || !S.d.courses[S.course]) S.course = defaultCourse();
     S.pending = false;
-    render();
+    render(); resend();
   } catch (e) { S.error = e.message; if (!S.d) renderProblem(); }
 }
 
@@ -236,7 +239,8 @@ function classStats(c) {
    not in 0) mixed with accuracy (pts / outOf) 70 / 30 — but only when it has a score; one with
    no score counts on completion alone. Absent, excused, nopage and unmarked are left out, never
    zero. A missing test is left out of the average and counted as missing instead.
-   Worksheets, sub days, extra practice and exit tickets are shown but never counted. */
+   Worksheets, sub days, extra practice and exit tickets are shown but never counted, and nor is
+   a mark Claude scored until the teacher approves it. */
 function weights() {
   const g = school().grading || {}, n = (v, d) => Number.isFinite(+v) && v !== null && v !== "" && +v >= 0 ? +v : d;
   return { tests: n(g.tests, 60), homework: n(g.homework, 40), completion: n(g.completion, 70), accuracy: n(g.accuracy, 30) };
@@ -261,6 +265,7 @@ function grade(c, sid) {
   for (const col of c.columns) {
     if (colX(col)) continue;
     const m = mark(col.id, sid);
+    if (!m || (m.by === "claude" && !m.checked)) continue;
     if (col.kind === "TEST") { const t = testPts(m, col); if (t) { tp += t.pts; to += t.outOf; nT++; } }
     else if (col.kind === "HW") { const x = hwPart(m, col); if (x) { hw.push(100 * x.score); comp.push(100 * x.comp); if (x.acc != null) acc.push(100 * x.acc); } }
   }
@@ -330,85 +335,145 @@ function hwBox(k, day, showNames) {
 }
 
 /* ---------------------------------------------------------------- saving */
-// Local copy of the server's rule, so the screen changes before the network answers.
+// An op is one student's mark in one column: `set` puts a whole mark back (null = no mark),
+// then `patch` changes fields. Local copy of the server's rule, so the screen changes first.
 function localApply(o) {
   const doc = S.d.marks[o.col] || (S.d.marks[o.col] = { students: {} });
   if (!doc.students) doc.students = {};
-  if (o.del) { delete doc.students[o.sid]; return; }
-  const next = { ...(doc.students[o.sid] || {}) };
-  for (const [k, v] of Object.entries(o.patch)) { if (v === null || (k === "note" && v === "")) delete next[k]; else next[k] = v; }
-  if (!Object.keys(o.patch).every(k => k === "checked")) { next.by = "teacher"; next.checked = true; delete next.proposed; delete next.conf; }
+  const cur = "set" in o ? o.set : doc.students[o.sid], keys = Object.keys(o.patch || {});
+  if (!keys.length) { if (cur) doc.students[o.sid] = { ...cur }; else delete doc.students[o.sid]; return; }
+  const next = { ...(cur || {}) };
+  for (const k of keys) { const v = o.patch[k]; if (v === null || (k === "note" && v === "")) delete next[k]; else next[k] = v; }
+  if (!keys.every(k => k === "checked")) { next.by = "teacher"; next.checked = true; delete next.proposed; delete next.conf; }
   doc.students[o.sid] = next;
+}
+const sameMark = (a, b) => a.col === b.col && a.sid === b.sid;
+function mergeOp(a, b) {               // b happened after a
+  if ("set" in b) { a.set = b.set; a.patch = { ...b.patch }; } else Object.assign(a.patch, b.patch);
+  if (b.force) a.force = true;
+}
+function enqueue(o) {
+  const q = S.q.find(x => sameMark(x, o) && !x.inflight);
+  if (q) mergeOp(q, o); else S.q.push(o);
 }
 let savingTimer = null;
 function setSave(s) {
   S.save = s; clearTimeout(savingTimer);
   if (s === "saved") S.savedAt = new Date();
-  const el = document.getElementById("savepill"); if (el) el.outerHTML = savePill();
+  document.querySelectorAll(".save").forEach(el => { el.outerHTML = savePill(); });
 }
+const waiting = () => S.q.length + S.nq.length;
+const settle = () => setSave(waiting() ? "waiting" : "saved");
 function savePill() {
-  const n = S.q.length;
+  const n = waiting();
   const [cls, txt] = S.save === "ro" ? ["ro", "Can't reach the folder"] : S.save === "waiting" ? ["waiting", n + " change" + (n === 1 ? "" : "s") + " waiting"]
     : S.save === "saving" ? ["saving", "Saving…"] : ["ok", "Saved"];
-  const tip = S.save === "ok" || S.save === "saved" ? (S.savedAt ? "Last saved " + S.savedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "Everything is saved") : txt;
-  return `<span class="save ${cls}" id="savepill" role="status" title="${esc(tip)}"><i></i>${esc(txt)}</span>`;
+  const tip = cls === "ok" ? (S.savedAt ? "Last saved " + S.savedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "Everything is saved") : txt;
+  return `<span class="save ${cls}" role="status" title="${esc(tip)}"><i></i>${esc(txt)}</span>`;
 }
-function writeMark(col, sid, patch, opt = {}) {
+const writeMark = (col, sid, patch, opt) => writeMarks([{ col, sid, patch }], opt);
+// [{col, sid, patch, set?}] as one change: one save, one step of undo.
+function writeMarks(items, opt = {}) {
   if (S.save === "ro") { toast("The folder isn't reachable, so editing is off."); return; }
-  const prev = mark(col.id, sid);
-  const o = { col: col.id, sid, patch: { ...patch }, del: !!opt.del, force: !!opt.force };
-  const q = S.q.find(x => x.col === o.col && x.sid === o.sid && !x.inflight);
-  if (q) { if (o.del) { q.del = true; q.patch = {}; } else { q.del = false; Object.assign(q.patch, o.patch); } q.force = q.force || o.force; }
-  else S.q.push({ ...o, base: hashOf(o.col, sid) });
-  localApply(o); saveQ();
-  if (!opt.noUndo) { S.undo.push({ col: col.id, sid, prev: prev ? { ...prev } : null }); if (S.undo.length > 50) S.undo.shift(); }
-  if (opt.toast) toast(opt.toast, true);
+  if (!items.length) return;
+  const step = [];
+  for (const it of items) {
+    const prev = mark(it.col.id, it.sid);
+    step.push({ col: it.col.id, sid: it.sid, set: prev ? { ...prev } : null });
+    const o = { col: it.col.id, sid: it.sid, patch: { ...it.patch }, base: hashOf(it.col.id, it.sid) };
+    if ("set" in it) o.set = it.set;
+    if (opt.force) o.force = true;
+    enqueue(o); localApply(o);
+  }
+  saveQ();
+  if (!opt.noUndo) { S.undo.push(step); if (S.undo.length > 50) S.undo.shift(); }
+  if (opt.toast) toast(opt.toast, !opt.noUndo);
   render(); flush();
 }
-function writeMany(items) {           // [{col, sid, patch}] as one batch, e.g. accept all
-  for (const it of items) writeMark(it.col, it.sid, it.patch, { noUndo: true });
-}
 async function flush() {
-  if (S.flushing || !S.q.length) { if (!S.q.length && S.save !== "ro") setSave("saved"); return; }
+  if (S.flushing) return;
+  if (!S.q.length) { if (S.save !== "ro") settle(); return; }
   S.flushing = true;
   const batch = S.q.slice(); batch.forEach(x => x.inflight = true);
   clearTimeout(savingTimer); savingTimer = setTimeout(() => { if (S.flushing) setSave("saving"); }, 400);
   try {
-    const j = await api("POST", "api/marks", { ops: batch.map(({ col, sid, patch, base, force, del }) => ({ col, sid, patch, base, force, del })) });
-    S.q = S.q.filter(x => !batch.includes(x)); saveQ();
+    const j = await api("POST", "api/marks", { ops: batch.map(({ inflight, ...o }) => o) });
+    S.q = S.q.filter(x => !batch.includes(x));
     for (const r of j.results) {
-      const h = (S.d.hashes[r.col] = S.d.hashes[r.col] || {});
-      if (r.ok) { h[r.sid] = r.hash; const doc = S.d.marks[r.col] || (S.d.marks[r.col] = { students: {} }); if (r.mark) doc.students[r.sid] = r.mark; else delete doc.students[r.sid]; }
-      else if (r.conflict) { const mine = batch.find(x => x.col === r.col && x.sid === r.sid); S.conflicts.push({ ...r, mine }); h[r.sid] = r.hash; }
+      (S.d.hashes[r.col] = S.d.hashes[r.col] || {})[r.sid] = r.hash;
+      const later = S.q.find(x => sameMark(x, r));          // edited again while this was on its way
+      if (r.ok) {
+        localApply({ col: r.col, sid: r.sid, set: r.mark });
+        if (later) { later.base = r.hash; localApply(later); }
+      } else if (r.conflict) {
+        const mine = batch.find(x => sameMark(x, r));
+        if (later) { mergeOp(mine, later); S.q = S.q.filter(x => x !== later); }
+        S.conflicts.push({ ...r, mine });
+      }
     }
-    S.flushing = false;
+    S.flushing = false; saveQ();
     if (S.q.length) return flush();
-    setSave("saved");
+    settle();
     if (S.conflicts.length && !S.sheet) openSheet({ t: "conflict" });
   } catch (e) {
-    batch.forEach(x => delete x.inflight); S.flushing = false;
+    S.flushing = false;
+    if (e.status === 400) { S.q = S.q.filter(x => !batch.includes(x)); saveQ(); settle(); toast("That change was refused: " + e.message); load(); return; }
+    const all = S.q; S.q = []; for (const o of all) { delete o.inflight; enqueue(o); }
+    saveQ();
     if (e.status === 503) { setSave("ro"); return; }
-    if (e.status === 400) { S.q = S.q.filter(x => !batch.includes(x)); saveQ(); toast("That change was refused: " + e.message); load(); return; }
-    setSave("waiting"); setTimeout(flush, 5000);
+    settle(); setTimeout(flush, 5000);
   }
 }
-window.addEventListener("online", flush);
 function undo() {
-  const u = S.undo.pop(); if (!u) { toast("Nothing to undo"); return; }
-  const c = Object.values(S.d.courses).find(c => c.columns.some(x => x.id === u.col));
-  const col = c && c.columns.find(x => x.id === u.col); if (!col) return;
-  if (!u.prev) writeMark(col, u.sid, {}, { del: true, noUndo: true, force: true });
-  else {
-    const p = {}; for (const k of ["status", "pts", "outOf", "inc", "note", "r", "checked"]) p[k] = k in u.prev ? u.prev[k] : (k === "note" ? "" : k === "inc" || k === "checked" ? false : null);
-    writeMark(col, u.sid, p, { noUndo: true, force: true });
-  }
-  toast("Undone");
+  const step = S.undo.pop(); if (!step) { toast("Nothing to undo"); return; }
+  const items = step.map(u => ({ col: colOf(u.col), sid: u.sid, patch: {}, set: u.set })).filter(x => x.col);
+  writeMarks(items, { noUndo: true }); toast("Undone");
 }
 async function post(path, body, ok) {
   if (S.save === "ro") { toast("The folder isn't reachable, so editing is off."); return null; }
-  try { setSave("saving"); const j = await api("POST", path, body); setSave("saved"); if (ok) ok(j); return j; }
-  catch (e) { setSave(e.status === 503 ? "ro" : "saved"); toast(e.status === 503 ? "The folder isn't reachable." : "Couldn't save: " + e.message); return null; }
+  try { setSave("saving"); const j = await api("POST", path, body); settle(); if (ok) ok(j); return j; }
+  catch (e) { if (e.status === 503) setSave("ro"); else settle(); toast(e.status === 503 ? "The folder isn't reachable." : e.status ? "Couldn't save: " + e.message : "No connection, so that wasn't saved."); return null; }
 }
+
+/* ---------------------------------------------------------------- notes */
+// What's typed in a note box is kept in S.drafts until it's saved, so a redraw can't lose it.
+// The boxes that save themselves (data-note = where to) wait in S.nq while there's no connection.
+const NOTE = {
+  "api/classnote": (b, j) => { (S.d.cnotes = S.d.cnotes || {})[b.cls] = j.doc; return b.text.trim() ? "Note saved for Claude" : "Note removed"; },
+  "api/request": (b, j) => { S.d.requests = j.requests; return b.text ? "Claude will see this next time" : "Note removed"; },
+  "api/column": b => { (S.d.marks[b.col] = S.d.marks[b.col] || { students: {} }).sheetNote = b.sheetNote; return "Class note saved"; }
+};
+function saveNote(t) {
+  const key = t.dataset.draft, text = S.drafts[key]; if (text == null) return;
+  const body = t.dataset.cnote ? { cls: t.dataset.cnote, date: t.dataset.date, week: S.d.week, day: S.day, text }
+    : t.dataset.req ? { key: t.dataset.req, label: t.dataset.label, text: text.trim() } : { col: t.dataset.sheetnote, sheetNote: text };
+  S.nq = S.nq.filter(n => n.key !== key).concat({ key, path: t.dataset.note, body, text }); saveNq(); sendNotes();
+}
+async function sendNotes() {
+  if (S.sending || !S.nq.length) return;
+  S.sending = true; if (S.save !== "ro") setSave("saving");
+  let after = settle;
+  while (S.nq.length) {
+    const n = S.nq[0], drop = () => { S.nq = S.nq.filter(x => x !== n); saveNq(); };
+    try {
+      const j = await api("POST", n.path, n.body);
+      drop(); if (S.drafts[n.key] === n.text) delete S.drafts[n.key];
+      toast(NOTE[n.path](n.body, j));
+    } catch (e) {
+      if (e.status && e.status < 500) { drop(); toast("Couldn't save: " + e.message); continue; }
+      after = e.status === 503 ? () => setSave("ro") : () => { settle(); setTimeout(sendNotes, 5000); };
+      break;
+    }
+  }
+  S.sending = false; after();
+}
+function keepDrafts() {
+  document.querySelectorAll("[data-draft]").forEach(el => { const v = S.drafts[el.dataset.draft]; if (v != null && el.value !== v) el.value = v; });
+}
+const resend = () => { flush(); sendNotes(); };
+window.addEventListener("online", resend);
+document.addEventListener("input", e => { const k = e.target.dataset.draft; if (k) S.drafts[k] = e.target.value; });
+document.addEventListener("focusout", e => { if (e.target.dataset && e.target.dataset.note) saveNote(e.target); });
 
 /* ---------------------------------------------------------------- toast */
 let toastTimer = null;
@@ -481,6 +546,9 @@ function themeBtn() {
   return `<button class="iconb themeb noprint" data-act="theme" aria-label="${tip}" title="${tip}">${I.theme}</button>`;
 }
 // Re-pick the theme; course colours depend on it, so a change re-renders.
+// Paper is always light, whatever the screen is.
+window.addEventListener("beforeprint", () => { document.documentElement.dataset.theme = "light"; if (S.d) render(); });
+window.addEventListener("afterprint", () => retheme());
 function retheme() { if (window.btbTheme && btbTheme.apply() && S.d) render(); }
 async function fetchSun() {
   try { const j = await api("GET", "api/sun"); if (j && j.state) LS.set("btb.sun", JSON.stringify(j)); } catch {}
@@ -504,7 +572,7 @@ function render() {
   $("#app").innerHTML = views[S.view]();
   for (const [k, x] of scrolls) { const el = document.querySelector(`[data-keepx="${k}"]`); if (el) el.scrollLeft = x; }
   document.querySelectorAll("[data-endx]").forEach(el => { if (!scrolls.some(s => s[0] === el.dataset.keepx)) el.scrollLeft = el.scrollWidth; });
-  drawBar();
+  keepDrafts(); drawBar();
   watchDock();
   if (!sheetBusy()) renderSheet();
   try { history.replaceState(null, "", "#" + [S.view, S.course || "", S.sid || S.cid || ""].join("/")); } catch {}
@@ -620,7 +688,7 @@ function noteBox(it) {
   const notes = ((S.d.cnotes || {})[it.k] || {}).notes || [], cur = notes.find(n => n.date === iso);
   const earlier = notes.filter(n => n.date < iso).slice(-3).reverse();
   return `<div class="cnote noprint"><label class="n" for="cn-${it.k}">Notes for Claude · ${esc(it.c.short || it.c.name)}</label>
-    <textarea id="cn-${it.k}" data-cnote="${it.k}" data-date="${iso}" placeholder="How it went, where they got to, who needs what. Claude reads this the next time you ask about ${esc(it.c.name)}.">${esc(cur ? cur.text : "")}</textarea>
+    <textarea id="cn-${it.k}" data-draft="cn-${it.k}-${iso}" data-note="api/classnote" data-cnote="${it.k}" data-date="${iso}" placeholder="How it went, where they got to, who needs what. Claude reads this the next time you ask about ${esc(it.c.name)}.">${esc(cur ? cur.text : "")}</textarea>
     <div class="small muted">Saves when you click away.${cur ? " Saved " + esc(new Date(cur.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })) + "." : ""}</div>
     ${earlier.length ? `<details class="earlier"><summary class="small">Earlier notes · ${earlier.length}</summary>${earlier.map(n => `<div class="small"><b>${esc(niceDate(n.date))}</b> ${esc(n.text)}</div>`).join("")}</details>` : ""}</div>`;
 }
@@ -655,7 +723,7 @@ function reqBox(key, label, ph) {
   const r = (S.d.requests || []).find(x => x.key === key && x.status !== "done");
   return `<div class="reqbox noprint"><b>Tell Claude${label ? " · " + esc(label) : ""}</b>
     <label class="small" for="req-${esc(key)}" style="color:var(--warn-ink)">Claude reads this first the next time it plans.</label>
-    <input type="text" id="req-${esc(key)}" data-req="${esc(key)}" data-label="${esc(label || "")}" value="${esc(r ? r.text : "")}" placeholder="${esc(ph)}" enterkeyhint="done"></div>`;
+    <input type="text" id="req-${esc(key)}" data-draft="req-${esc(key)}" data-note="api/request" data-req="${esc(key)}" data-label="${esc(label || "")}" value="${esc(r ? r.text : "")}" placeholder="${esc(ph)}" enterkeyhint="done"></div>`;
 }
 function miniGrid(cid, group) {
   const c = courseOf(cid), ws = weeksOf(c).slice(-5), cs = classStats(c);
@@ -742,7 +810,7 @@ function viewGrades() {
   let h = head({ eyebrow: `${esc(c.name)} · ${c.students.length} students`, title: "Grades", lede: policy, tools: desk() ? addB + scanB : "" });
   if (!["all", "asg", "week"].includes(S.gmode)) S.gmode = "all";
   h += `<div class="row noprint" style="margin-bottom:10px">${courseSeg()}<div class="seg"><button data-act="gmode" data-v="all" aria-pressed="${S.gmode === "all"}">Overview</button><button data-act="gmode" data-v="asg" aria-pressed="${S.gmode === "asg"}">Assignments</button><button data-act="gmode" data-v="week" aria-pressed="${S.gmode === "week"}">One week</button></div>${desk() ? "" : addB + scanB}</div>`;
-  if (open.length) h += `<button class="banner noprint" data-act="go" data-v="review" style="margin-bottom:10px"><span class="row"><span class="dia"></span>Claude scored ${open.length} mark${open.length > 1 ? "s" : ""} here · not checked yet</span>${I.r}</button>`;
+  if (open.length) h += `<button class="banner noprint" data-act="go" data-v="review" style="margin-bottom:10px"><span><span class="dia"></span> ${open.length} mark${open.length > 1 ? "s" : ""} from Claude to check</span>${I.r}</button>`;
   if (S.gmode === "week") return h + weekGrid(c);
   if (S.gmode === "asg") return h + asgGrid(c);
   h += glance(c);
@@ -753,7 +821,7 @@ function viewGrades() {
   h += `<section class="card" style="padding:12px 14px 6px">${legend}<div class="scroll" data-keepx="grid-${S.course}" data-endx="1"><table class="gtable" style="min-width:${220 + ws.length * 48}px"><thead><tr><th style="text-align:left;padding-left:6px">Student</th>${ws.map(w => has.has(w) ? `<th><button class="wh" data-act="sheetcol" data-cid="${(mainCol(c, w) || {}).id || ""}" title="${esc(weekTopic(c, w))}">Wk ${w}</button></th>` : `<th class="gapw" title="Nothing was set in week ${w}">Wk ${w}<small>no work</small></th>`).join("")}<th style="text-align:right;padding-right:6px">Grade</th></tr></thead><tbody>`;
   for (const s of c.students) {
     const g = grade(c, s.id), x = stats(c, s.id), tt = trendTxt(x.trend);
-    h += `<tr><th scope="row" style="text-align:left"><button class="nm" data-act="student" data-sid="${s.id}">${esc(s.name)}</button></th>${ws.map(w => has.has(w) ? cellHTML(c, s, w) : '<td class="gapw"></td>').join("")}<td class="ov ${g.grade != null && g.grade < 70 ? "low" : ""}">${g.grade != null ? fmt(g.grade) + "%" : "—"}<small class="${x.n >= 4 ? tt[1] : ""}" title="${x.n >= 4 ? "Worksheets: the last weeks against the first" : ""}">${x.n >= 4 ? tt[0] : x.n + " sheets"}</small></td></tr>`;
+    h += `<tr><th scope="row" style="text-align:left"><button class="nm" data-act="student" data-sid="${s.id}">${esc(s.name)}</button></th>${ws.map(w => has.has(w) ? cellHTML(c, s, w) : '<td class="gapw"></td>').join("")}<td class="ov ${g.grade != null && g.grade < 70 ? "low" : ""}">${g.grade != null ? fmt(g.grade) + "%" : "—"}<small class="${x.n >= 4 ? tt[1] : ""}" title="${x.n >= 4 ? "Worksheets: the last weeks against the first" : ""}">${x.n >= 4 ? tt[0] : x.n + (x.n === 1 ? " sheet" : " sheets")}</small></td></tr>`;
   }
   h += `</tbody></table></div></section>`;
   return h;
@@ -877,7 +945,7 @@ function weekGrid(c) {
   for (const col of cols.filter(x => isComp(x) && !colX(x))) { const left = c.students.filter(st => !mark(col.id, st.id)).length;
     if (left && left < c.students.length) g += `<div class="row wrest"><span class="small muted">${esc(col.title)}: ${c.students.length - left} of ${c.students.length} marked</span><button class="btn primary" data-act="hwrest" data-v="done" data-cid="${col.id}"${S.save === "ro" ? " disabled" : ""}>Mark the other ${left} done</button></div>`; }
   g += `</section>`;
-  if (desk()) g += `<div class="keys noprint"><span><span class="kbd">0–9</span> score</span><span><span class="kbd">Enter</span> save, next student (accepts Claude's)</span><span><span class="kbd">Tab</span> next column</span><span><span class="kbd">←↑↓→</span> move</span><span><span class="kbd">M</span> missing</span><span><span class="kbd">A</span> absent</span><span><span class="kbd">X</span> excused</span><span><span class="kbd">D</span><span class="kbd">P</span><span class="kbd">I</span> homework done · partial · not in</span><span><span class="kbd">N</span> note</span><span><span class="kbd">⌘Z</span> undo</span></div>`;
+  if (desk()) g += `<div class="keys noprint"><span><span class="kbd">0–9</span> score</span><span><span class="kbd">Enter</span> save, next student</span><span><span class="kbd">C</span> approve Claude's</span><span><span class="kbd">Tab</span> next column</span><span><span class="kbd">←↑↓→</span> move</span><span><span class="kbd">M</span> missing</span><span><span class="kbd">A</span> absent</span><span><span class="kbd">X</span> excused</span><span><span class="kbd">D</span><span class="kbd">P</span><span class="kbd">I</span> homework done · partial · not in</span><span><span class="kbd">N</span> note</span><span><span class="kbd">⌘Z</span> undo</span></div>`;
   if (!desk() || !S.sel) return g;
   const fc = findCol(S.sel.cid), st = c.students.find(s => s.id === S.sel.sid);
   return `<div class="split"><div class="main">${g}</div><aside class="card inspector" aria-label="Edit mark"><div class="k">${esc(fc.col.title)}</div><div style="font-size:20px;font-weight:800;margin:2px 0 12px"><button class="link" style="color:var(--fg)" data-act="student" data-sid="${st.id}">${esc(st.name)}</button></div>${editorHTML(fc.col, st.id, true)}</aside></div>`;
@@ -960,7 +1028,7 @@ function viewStudent() {
   const tools = `<button class="btn noprint" data-act="student" data-sid="${prev.id}">← ${esc(first(prev.name))}</button><button class="btn noprint" data-act="student" data-sid="${next.id}">${esc(first(next.name))} →</button>${desk() ? '<button class="btn primary noprint" data-act="print">Print for a conference</button>' : ""}`;
   let h = head({ back: [S.back || "students", S.back === "grades" ? "Grades" : "Students"], eyebrow: esc(c.name), title: esc(st.name), tools,
     lede: `${x.n} sheets scored · homework ${esc(x.hw)}${x.owed ? ` · owes ${x.owed} from absences` : ""}${missingFor(c, st.id).length ? ` · ${missingFor(c, st.id).length} missing` : ""}` });
-  const profile = S.editProfile ? `<div class="stack"><label class="k" for="pf">Focus</label><textarea id="pf">${esc(p.focus || "")}</textarea><label class="k" for="ps">Solid (comma separated)</label><input type="text" id="ps" value="${esc((p.solid || []).join(", "))}"><label class="k" for="pw">Work on (comma separated)</label><input type="text" id="pw" value="${esc((p.work || []).join(", "))}"><div class="row"><button class="btn primary" data-act="profsave" data-sid="${st.id}">Save</button><button class="btn sunk" data-act="profcancel">Cancel</button></div></div>`
+  const profile = S.editProfile ? `<div class="stack"><label class="k" for="pf">Focus</label><textarea id="pf" data-draft="pf">${esc(p.focus || "")}</textarea><label class="k" for="ps">Solid (comma separated)</label><input type="text" id="ps" data-draft="ps" value="${esc((p.solid || []).join(", "))}"><label class="k" for="pw">Work on (comma separated)</label><input type="text" id="pw" data-draft="pw" value="${esc((p.work || []).join(", "))}"><div class="row"><button class="btn primary" data-act="profsave" data-sid="${st.id}">Save</button><button class="btn sunk" data-act="profcancel">Cancel</button></div></div>`
     : `<div style="font-size:15px">${esc(p.focus || "No focus note yet.")}</div>
        ${(p.solid || []).length ? `<div class="row" style="margin-top:8px;gap:6px"><span class="k" style="color:var(--accent-ink);width:56px">Solid</span>${p.solid.map(t => `<span class="tag good">${esc(t)}</span>`).join("")}</div>` : ""}
        ${(p.work || []).length ? `<div class="row" style="margin-top:6px;gap:6px"><span class="k" style="color:var(--warn-ink);width:56px">Work on</span>${p.work.map(t => `<span class="tag work">${esc(t)}</span>`).join("")}</div>` : ""}
@@ -982,7 +1050,7 @@ function viewStudent() {
       <button class="nt" data-act="edit" data-sid="${st.id}" data-cid="${col.id}" aria-label="Edit ${esc(col.title)}">${esc(m.note || "No note")}</button></div>`; }).join("") || '<div class="small muted">Nothing scored yet.</div>'}
     ${sh.length > 6 ? `<button class="link noprint" data-act="showall" style="padding:12px 0">${S.showAll ? "Show fewer" : "Show all " + sh.length + " sheets"}</button>` : ""}</section>`;
   const hwc = c.columns.filter(col => isComp(col) && !colX(col));
-  if (hwc.length) h += `<section class="card"><h2 class="h2">Homework (completion only)</h2><div class="row" style="gap:6px;margin-top:10px">${hwc.map(col => { const s = (mark(col.id, st.id) || {}).status;
+  if (hwc.length) h += `<section class="card"><h2 class="h2">Homework</h2><div class="row" style="gap:6px;margin-top:10px">${hwc.map(col => { const s = (mark(col.id, st.id) || {}).status;
     return `<button class="stchip ${s === "done" || s === "partial" ? "ok" : s === "notin" ? "bad" : ""}" style="min-height:34px" data-act="edit" data-sid="${st.id}" data-cid="${col.id}">Wk ${col.week} · ${esc(short(col.title))}: ${esc(LABEL[s] || "No mark")}</button>`; }).join("")}</div></section>`;
   h += notesSection(c, st);
   return h;
@@ -999,7 +1067,7 @@ function notesSection(c, st) {
   const list = notesFor(c, st.id), ro = S.save === "ro" ? " disabled" : "";
   const when = at => at ? new Date(at).toLocaleDateString([], { month: "short", day: "numeric" }) : "";
   return `<section class="card notes" style="margin-top:12px"><div class="row" style="justify-content:space-between"><h2 class="h2">Notes · for report cards</h2>${list.length ? `<button class="btn sunk noprint" data-act="copynotes" data-sid="${st.id}">${I.copy}Copy all</button>` : ""}</div>
-    <div class="addnote noprint"><textarea id="sn-${st.id}" placeholder="Anything worth remembering about ${esc(first(st.name))}. Claude reads these too."${ro}></textarea>
+    <div class="addnote noprint"><textarea id="sn-${st.id}" data-draft="sn-${st.id}" placeholder="Anything worth remembering about ${esc(first(st.name))}. Claude reads these too."${ro}></textarea>
       <div class="row"><select id="snc-${st.id}" aria-label="About"><option value="">About: in general</option>${c.columns.slice().reverse().map(col => `<option value="${col.id}">${esc((ABBR[col.kind] || col.kind) + (col.week != null ? " wk " + col.week : "") + " · " + short(col.title))}</option>`).join("")}</select><button class="btn primary" data-act="snadd" data-sid="${st.id}"${ro}>Add note</button></div></div>
     ${(S.allNotes ? list : list.slice(0, 8)).map(n => `<div class="nrow"><div class="small muted">${esc(when(n.at))}</div><div><div>${human(n.text)}</div>${n.col ? `<button class="link small" data-act="sheetcol" data-cid="${n.col.id}">${esc(n.col.title)}</button>` : ""}${!n.own ? ` <span class="small muted">· note on the mark${n.by === "claude" ? ", from Claude" : ""}</span>` : ""}</div>${n.own ? `<button class="iconb mini noprint" data-act="sndel" data-sid="${st.id}" data-v="${n.id}" aria-label="Remove this note"${ro}>${I.x}</button>` : "<span></span>"}</div>`).join("") || '<div class="small muted" style="margin-top:8px">No notes yet.</div>'}
     ${list.length > 8 ? `<button class="link noprint" data-act="allnotes" style="padding:12px 0">${S.allNotes ? "Show the newest 8" : "Show all " + list.length + " notes"}</button>` : ""}</section>`;
@@ -1041,7 +1109,7 @@ function viewSheet() {
       ${solid.length ? `<div class="callout good"><div class="k">Solid</div>${solid.length} problems right for nearly everyone who tried them, including ${solid.slice(0, 6).map(t => esc(col.items[t.i])).join(", ")}.</div>` : ""}
       ${blanks.length ? `<div class="callout plain"><div class="k">Barely reached</div>${blanks.length} tried by one student or fewer: ${blanks.slice(0, 8).map(t => esc(col.items[t.i])).join(", ")}${blanks.length > 8 ? "…" : ""}.</div>` : ""}</div>`;
   }
-  h += `<section class="card"><label class="h2" for="sheetnote" style="display:block;margin-bottom:8px">Whole-class note</label><textarea id="sheetnote" data-sheetnote="${col.id}" placeholder="What went wrong for most of the class">${esc(md.sheetNote || "")}</textarea><div class="small muted" style="margin-top:4px">Saves when you leave the box.</div></section>`;
+  h += `<section class="card"><label class="h2" for="sheetnote" style="display:block;margin-bottom:8px">Whole-class note</label><textarea id="sheetnote" data-draft="col-${col.id}" data-note="api/column" data-sheetnote="${col.id}" placeholder="What went wrong for most of the class">${esc(md.sheetNote || "")}</textarea><div class="small muted" style="margin-top:4px">Saves when you leave the box.</div></section>`;
   const cnt = {}; rows.forEach(r => { const k = r.m ? r.m.status : "none"; cnt[k] = (cnt[k] || 0) + 1; });
   h += `<section class="card"><h2 class="h2">By student${comp ? ` · ${cnt.done || 0} done, ${cnt.partial || 0} partial, ${cnt.notin || 0} not in` : ""}</h2>${rows.map(r => { const m = r.m || {};
     return `<div class="lrow"><div class="w"></div><button class="link" style="color:var(--fg);display:flex;gap:7px;align-items:center" data-act="student" data-sid="${r.s.id}">${esc(r.s.name)}${isClaude(m) ? '<span class="dia"></span>' : ""}</button>
@@ -1113,6 +1181,8 @@ function sheetFrame(eyebrow, title, body, foot) {
     <div class="sh"><div><div class="eyebrow">${eyebrow}</div><h2>${title}</h2></div><button class="iconb" data-act="close" aria-label="Close">${I.x}</button></div>
     <div class="sb">${body}</div>${foot ? `<div class="sf">${foot}</div>` : ""}</section>`;
 }
+// The column labels sit in the same grid as the buttons under them.
+const segHead = (t, labels) => `<div class="xrow xhead small muted"><span>${t}</span><div class="xseg">${labels.map(l => `<span>${l}</span>`).join("")}</div></div>`;
 function renderSheet() {
   const s = S.sheet, host = $("#sheethost");
   if (!s || !S.d || !S.d.ok) { host.innerHTML = ""; return; }
@@ -1123,7 +1193,7 @@ function renderSheet() {
     const cols = s.week != null ? f.c.columns.filter(x => x.week === s.week) : f.c.columns.filter(x => x.id === s.cid);
     const i = f.c.students.findIndex(x => x.id === s.sid), prev = f.c.students[(i - 1 + f.c.students.length) % f.c.students.length], next = f.c.students[(i + 1) % f.c.students.length];
     const nav = `<div class="row" style="margin-bottom:12px"><button class="btn sunk" data-act="editnav" data-sid="${prev.id}">← ${esc(first(prev.name))}</button><button class="btn sunk" data-act="editnav" data-sid="${next.id}">${esc(first(next.name))} →</button><button class="link" style="margin-left:auto" data-act="student" data-sid="${s.sid}">Open ${esc(first(f.s.name))}'s page</button></div>`;
-    html = sheetFrame(`${s.week != null ? "Week " + s.week : esc(short(cols[0] && cols[0].title))} · ${esc(f.c.name)}`, esc(f.s.name), nav + savePill().replace('id="savepill"', 'id="savepill2"') + `<div style="height:12px"></div>` + cols.map(col => editorHTML(col, s.sid)).join(""),
+    html = sheetFrame(`${s.week != null ? "Week " + s.week : esc(short(cols[0] && cols[0].title))} · ${esc(f.c.name)}`, esc(f.s.name), nav + savePill() + `<div style="height:12px"></div>` + cols.map(col => editorHTML(col, s.sid)).join(""),
       s.week != null && S.save !== "ro" ? `<button class="btn sunk" style="width:100%" data-act="weekabs" data-sid="${s.sid}" data-week="${s.week}">Mark ${esc(first(f.s.name))} absent for all week ${s.week} work</button>` : "");
   } else if (s.t === "score") {
     const it = dayList(S.day).find(x => x.k === s.cls), d = planDay(s.cls, S.day) || {}, c = courseOf(it.c.course);
@@ -1131,7 +1201,7 @@ function renderSheet() {
     const col = c.columns.find(x => x.id === colId);
     const scored = c.students.filter(st => mark(colId, st.id)).length;
     const body = `${d.exit ? `<div class="exit" style="margin-bottom:12px">${rich(d.exit.q)}${d.exit.a ? `<div class="a">${rich(d.exit.a)}</div>` : ""}</div>` : ""}
-      <div class="row small muted" style="justify-content:space-between;font-weight:600;margin-bottom:4px"><span>Tap as you read</span><span style="display:flex;gap:4px;padding-right:4px"><span style="width:52px;text-align:center">Right</span><span style="width:52px;text-align:center">Half</span><span style="width:52px;text-align:center">Wrong</span><span style="width:52px;text-align:center">Away</span></span></div>
+      ${segHead("Tap as you read", ["Right", "Half", "Wrong", "Away"])}
       ${c.students.map(st => { const m = col ? mark(col.id, st.id) : null; const v = !m ? "" : m.status === "absent" ? "a" : m.pts === 2 ? "r" : m.pts === 1 ? "h" : m.pts === 0 ? "w" : "";
         return `<div class="xrow"><span style="font-size:15px;font-weight:600">${esc(st.name)}</span><div class="xseg">${[["r", "✓", "Right"], ["h", "½", "Half"], ["w", "✗", "Wrong"], ["a", "–", "Away"]].map(([k, t, l]) => `<button class="${k}" data-act="xtscore" data-v="${k}" data-sid="${st.id}" data-cls="${s.cls}" aria-pressed="${v === k}" aria-label="${esc(st.name)}: ${l}">${t}</button>`).join("")}</div></div>`; }).join("")}`;
     html = sheetFrame(`Exit ticket · ${esc(it.c.name)}`, rich(d.focus || "Exit ticket"), body,
@@ -1140,9 +1210,9 @@ function renderSheet() {
     const f = findCol(s.cid); if (!f) { S.sheet = null; host.innerHTML = ""; return; }
     const { c, col } = f, t = hwTally(c, col), left = c.students.length - t.marked;
     const opts = [["done", "✓", "Done"], ["partial", "½", "Partial"], ["notin", "✗", "Not in"], ["absent", "–", "Away"]];
-    const body = `<div class="row small muted" style="justify-content:space-between;font-weight:600;margin-bottom:4px"><span>Tap as they hand it in</span><span style="display:flex;gap:4px;padding-right:4px">${opts.map(o => `<span style="width:52px;text-align:center">${o[2]}</span>`).join("")}</span></div>
+    const body = `${segHead("Tap as they hand it in", opts.map(o => o[2]))}
       ${c.students.map(st => { const m = mark(col.id, st.id) || {};
-        return `<div class="xrow"><span style="font-size:15px;font-weight:600">${esc(st.name)}</span><div class="xseg hwseg">${opts.map(([v, tx, l]) => `<button class="${v}" data-act="hwset" data-v="${v}" data-sid="${st.id}" data-cid="${col.id}" aria-pressed="${m.status === v}" aria-label="${esc(st.name)}: ${l}">${tx}</button>`).join("")}</div></div>`; }).join("")}`;
+        return `<div class="xrow"><span style="font-size:15px;font-weight:600">${esc(st.name)}</span><div class="xseg">${opts.map(([v, tx, l]) => `<button class="${v}" data-act="hwset" data-v="${v}" data-sid="${st.id}" data-cid="${col.id}" aria-pressed="${m.status === v}" aria-label="${esc(st.name)}: ${l}">${tx}</button>`).join("")}</div></div>`; }).join("")}`;
     html = sheetFrame(`Homework · ${esc(c.name)} · ${esc(dueTxt(col.due, isoOf()))}`, esc(col.title), body,
       `<p class="small muted" style="margin:0;text-align:center">${t.marked} of ${c.students.length} checked in. Each tap saves. Nobody is marked until you tap.</p>
        ${left ? `<div class="row" style="flex-wrap:nowrap"><button class="btn sunk" style="flex:1" data-act="hwrest" data-v="done" data-cid="${col.id}">${t.marked ? "The other " + left : "All " + left}: done</button><button class="btn sunk" style="flex:1" data-act="hwrest" data-v="notin" data-cid="${col.id}">${t.marked ? "The other " + left : "All " + left}: not in</button></div>` : ""}
@@ -1152,7 +1222,7 @@ function renderSheet() {
     html = sheetFrame(`Homework · ${esc(cl.name)}`, "Set homework",
       `<div class="stack"><label class="k" for="hwt">What it is</label><input type="text" id="hwt" placeholder="e.g. Workbook pg 52–53" maxlength="120" enterkeyhint="done">
         <label class="k" for="hwd">Due</label><input type="date" id="hwd" value="${due}" min="${iso}">
-        <p class="small muted" style="margin:0">Handed out ${esc(niceDate(iso))}. It shows on this day as <b>Hand out</b>, and on the due day as <b>Collect</b>, with a check-in list. Completion only.</p></div>`,
+        <p class="small muted" style="margin:0">Handed out ${esc(niceDate(iso))}. It shows on this day as <b>Hand out</b>, and on the due day as <b>Collect</b>, with a check-in list.</p></div>`,
       `<button class="btn primary block" data-act="hwsave" data-cls="${s.cls}">Save homework</button>`);
   } else if (s.t === "warmup") {
     const it = dayList(S.day).find(x => x.k === s.cls), d = planDay(s.cls, S.day) || {}, g = gameFor(s.cls, S.day, d);
@@ -1179,7 +1249,7 @@ function renderSheet() {
         <span class="small muted">${comp ? "Leave a score blank to count it on completion alone." : col.kind === "TEST" ? "The whole test, so blanks count against it." : ""}</span></div>
       ${c.students.map((st, i) => { const m = mark(col.id, st.id) || {};
         return `<div class="qrow"><span class="qn">${esc(st.name)}${isClaude(m) ? ' <span class="dia"></span>' : ""}</span>
-          <div class="xseg ${comp ? "hwseg" : "qseg"}">${opts.map(([v, tx, l]) => `<button class="${v === "missing" ? "notin" : v}" data-act="qstat" data-v="${v}" data-sid="${st.id}" data-cid="${col.id}" aria-pressed="${m.status === v}" aria-label="${esc(st.name)}: ${l}"${ro}>${tx}</button>`).join("")}</div>
+          <div class="xseg">${opts.map(([v, tx, l]) => `<button class="${v === "missing" ? "notin" : v}" data-act="qstat" data-v="${v}" data-sid="${st.id}" data-cid="${col.id}" aria-pressed="${m.status === v}" aria-label="${esc(st.name)}: ${l}"${ro}>${tx}</button>`).join("")}</div>
           <input class="qp" data-qs="pts" data-i="${i}" data-sid="${st.id}" data-cid="${col.id}" inputmode="decimal" enterkeyhint="next" value="${m.pts ?? ""}" placeholder="—" aria-label="${esc(st.name)}: score out of ${esc(out)}"${ro}>
           <input class="qnote" type="text" data-qs="note" data-sid="${st.id}" data-cid="${col.id}" value="${esc(m.note || "")}" placeholder="Note on ${esc(first(st.name))}'s ${esc(ABBR[col.kind] === "WS" ? "sheet" : (KIND[col.kind] || "work").toLowerCase())}" aria-label="${esc(st.name)}: note"${ro}></div>`; }).join("")}`;
     html = sheetFrame(`${esc(KIND[col.kind] || col.kind)} · ${esc(c.name)}${col.week != null ? " · Week " + col.week : ""}`, esc(col.title), body,
@@ -1207,19 +1277,19 @@ function renderSheet() {
     const f = findStudent(s.sid); if (!f) { S.sheet = null; host.innerHTML = ""; return; }
     const recent = notesFor(f.c, s.sid).slice(0, 3);
     html = sheetFrame(`Note · ${esc(f.c.name)}`, esc(f.s.name),
-      `<textarea id="snq" style="min-height:120px" placeholder="What you're seeing. It's kept for report cards, and Claude reads it."></textarea>
+      `<textarea id="snq" data-draft="sn-${s.sid}" style="min-height:120px" placeholder="What you're seeing. It's kept for report cards, and Claude reads it."></textarea>
        ${recent.length ? `<div class="k" style="margin:14px 0 4px">Lately</div>${recent.map(n => `<div class="small" style="padding:6px 0;border-top:1px solid var(--line)">${esc(n.text)}${n.col ? ` <span class="muted">· ${esc(short(n.col.title))}</span>` : ""}</div>`).join("")}` : ""}`,
       `<button class="btn primary block" data-act="snsave" data-sid="${s.sid}">Save note</button><button class="link small" style="text-align:center" data-act="student" data-sid="${s.sid}">Open ${esc(first(f.s.name))}'s page</button>`);
   } else if (s.t === "conflict") {
     const cf = S.conflicts[0]; if (!cf) { S.sheet = null; host.innerHTML = ""; return; }
     const f = findStudent(cf.sid), col = findCol(cf.col);
     const show = m => !m ? "no mark" : isScored(m) && m.pts != null ? `${m.pts}/${m.outOf || (col && col.col.outOf)}` : LABEL[m.status] || m.status;
-    const mineText = cf.mine && cf.mine.del ? "no mark" : show({ ...(cf.mark || {}), ...((cf.mine && cf.mine.patch) || {}) });
+    const mineText = cf.mine && cf.mine.set === null && !Object.keys(cf.mine.patch).length ? "no mark" : show({ ...((cf.mine && "set" in cf.mine ? cf.mine.set : cf.mark) || {}), ...((cf.mine && cf.mine.patch) || {}) });
     html = sheetFrame("Changed elsewhere", esc(f ? f.s.name : cf.sid) + " · " + esc(col ? col.col.title : cf.col),
       `<p class="lede">${cf.mark && cf.mark.by === "claude" ? "Claude" : "Another device"} changed this mark to <b>${esc(show(cf.mark))}</b> while you made it <b>${esc(mineText)}</b>.</p><p class="small muted">Only this one mark is asking. Everything else saved.</p>`,
       `<button class="btn inkb block" data-act="cfmine">Keep mine · ${esc(mineText)}</button><button class="btn sunk block" data-act="cftheirs">Use theirs · ${esc(show(cf.mark))}</button>`);
   }
-  host.innerHTML = html;
+  host.innerHTML = html; keepDrafts();
   if (s.t === "qscore") { const el = host.querySelector(".sheet"); if (el) el.classList.add("wide"); }
   const sb = host.querySelector(".sb"); if (sb) sb.scrollTop = top;
 }
@@ -1252,6 +1322,7 @@ function go(view, extra = {}) {
   S.sheet = null; $("#sheethost").innerHTML = "";
   render(); window.scrollTo(0, 0);
 }
+const dropProfile = () => { for (const k of ["pf", "ps", "pw"]) delete S.drafts[k]; };
 function colOf(cid) { const f = findCol(cid); return f && f.col; }
 function setPts(col, sid, pts) {
   const m = mark(col.id, sid) || {};
@@ -1263,7 +1334,7 @@ async function scoreXT(cls, sid, v) {
   if (!c.columns.some(x => x.id === id)) {
     const j = await post("api/xt", { course, date: pd.iso, week: S.d.week, title: "Exit ticket · " + String(d.focus || it.c.name).replace(/<[^>]+>/g, ""), q: d.exit && d.exit.q, a: d.exit && d.exit.a });
     if (!j) return;
-    c.columns.push({ id, week: S.d.week, kind: "XT", title: "Exit ticket · " + String(d.focus || it.c.name).replace(/<[^>]+>/g, ""), due: pd.iso, outOf: 2 });
+    if (!c.columns.some(x => x.id === id)) c.columns.push({ id, week: S.d.week, kind: "XT", title: "Exit ticket · " + String(d.focus || it.c.name).replace(/<[^>]+>/g, ""), due: pd.iso, outOf: 2 });
   }
   const col = c.columns.find(x => x.id === id);
   const patch = v === "a" ? { status: "absent", pts: null, outOf: null } : { status: "scored", pts: v === "r" ? 2 : v === "h" ? 1 : 0, outOf: 2 };
@@ -1288,7 +1359,6 @@ document.addEventListener("click", e => {
     case "wtab": S.wtab = v; render(); break;
     case "lib": S.lib = v; render(); break;
     case "filter": S.filter = v; render(); break;
-    case "sort": S.sort = S.sort === "low" ? "name" : "low"; render(); break;
     case "showall": S.showAll = !S.showAll; render(); break;
     case "allnotes": S.allNotes = !S.allNotes; render(); break;
     case "student": go("student", { sid, back: S.view === "grades" ? "grades" : S.view === "student" ? S.back : "students" }); break;
@@ -1306,9 +1376,8 @@ document.addEventListener("click", e => {
       writeMark(col, sid, { r: codes.join(" "), pts, outOf: tried * 2, status: "scored" }); break; }
     case "accept": writeMark(colOf(cid), sid, { checked: true }, { toast: "Checked" }); break;
     case "useprop": { const m = mark(cid, sid); writeMark(colOf(cid), sid, { pts: m.proposed.pts, outOf: m.proposed.outOf, status: "scored", ...(m.proposed.note ? { note: m.proposed.note } : {}) }, { toast: "Claude's score used" }); break; }
-    case "acceptall": { const col = colOf(cid), c = findCol(cid).c; const list = c.students.map(s => ({ s, m: mark(cid, s.id) })).filter(x => isClaude(x.m) && x.m.conf === "high" && x.m.status !== "nopage");
-      writeMany(list.map(x => ({ col, sid: x.s.id, patch: { checked: true } }))); toast(`${list.length} checked`); break; }
-    case "weekabs": { const f = findStudent(sid); for (const col of f.c.columns.filter(x => x.week === +t.dataset.week)) writeMark(col, sid, { status: "absent" }, { noUndo: true }); toast(`${first(f.s.name)} absent for week ${t.dataset.week}`); break; }
+    case "weekabs": { const f = findStudent(sid), w = +t.dataset.week, blank = f.c.columns.filter(x => x.week === w && !mark(x.id, sid));
+      writeMarks(blank.map(col => ({ col, sid, patch: { status: "absent" } })), { toast: `${first(f.s.name)} absent · ${blank.length} mark${blank.length === 1 ? "" : "s"}` }); break; }
     case "xt": { const col = colOf(cid); writeMark(col, sid, { pts: v === "r" ? 2 : v === "h" ? 1 : 0, outOf: 2 }); break; }
     case "xtscore": scoreXT(t.dataset.cls, sid, v); break;
     case "score": openSheet({ t: "score", cls: t.dataset.cls }); break;
@@ -1317,7 +1386,7 @@ document.addEventListener("click", e => {
     case "hwset": { const col = colOf(cid), m = mark(cid, sid) || {}, f = findStudent(sid); if (m.status === v) break;
       writeMark(col, sid, { status: v }, { toast: `${first(f && f.s.name)} · ${LABEL[v]} · saved` }); break; }
     case "hwrest": { const f = findCol(cid), rest = f.c.students.filter(st => !mark(cid, st.id));
-      writeMany(rest.map(st => ({ col: f.col, sid: st.id, patch: { status: v } }))); toast(`${rest.length} marked ${LABEL[v].toLowerCase()}`); break; }
+      writeMarks(rest.map(st => ({ col: f.col, sid: st.id, patch: { status: v } })), { toast: `${rest.length} marked ${LABEL[v].toLowerCase()}` }); break; }
     case "hwsave": { const cls = t.dataset.cls, cl = school().classes[cls], title = ((document.getElementById("hwt") || {}).value || "").trim(), due = (document.getElementById("hwd") || {}).value || "";
       const assigned = dayIso(S.day) || isoOf();
       if (!title) { toast("Say what the homework is"); break; }
@@ -1329,17 +1398,17 @@ document.addEventListener("click", e => {
       copyText(folderPath(x.dir)).then(ok => toast(ok ? x.label + " copied" : "Couldn't copy. Press and hold the path to select it.")); break; }
     case "swap": post("api/override", { week: S.d.week, cls: t.dataset.cls, day: S.day, warmup: v || null }, j => { S.d.overrides = j.overrides; toast(v ? "Warm-up swapped" : "Back to the planned game"); render(); }); break;
     case "excuse": { const col = colOf(cid), now = !colX(col); post("api/column", { col: cid, excused: now }, () => { (S.d.marks[cid] = S.d.marks[cid] || { students: {} }).excused = now; render(); }); break; }
-    case "profedit": S.editProfile = true; render(); break;
+    case "profedit": dropProfile(); S.editProfile = true; render(); break;
     case "profcancel": S.editProfile = false; render(); break;
     case "profsave": { const val = id => (document.getElementById(id) || {}).value || "", split = s => s.split(",").map(x => x.trim()).filter(Boolean);
       const data = { focus: val("pf").trim(), solid: split(val("ps")), work: split(val("pw")) };
-      api("PUT", "api/profile", { sid, data, force: true }).then(j => { S.d.profiles[sid] = j.profile; S.editProfile = false; setSave("saved"); render(); }).catch(err => toast("Couldn't save: " + err.message)); break; }
+      api("PUT", "api/profile", { sid, data, force: true }).then(j => { S.d.profiles[sid] = j.profile; S.editProfile = false; settle(); render(); }).catch(err => toast("Couldn't save: " + err.message)); break; }
     case "prepfold": S.prepOpen = !S.prepOpen; render(); break;
     case "scrollto": { const el = document.getElementById(v); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); break; }
     case "gpolicy": S.gpolicy = !S.gpolicy; render(); break;
     case "rgopen": S.rgopen = S.rgopen === v ? null : v; render(); break;
     case "acceptset": { const items = String(t.dataset.keys || "").split(",").filter(Boolean).map(k => { const [c1, s1] = k.split(":"); return { col: colOf(c1), sid: s1, patch: { checked: true } }; }).filter(x => x.col && isClaude(mark(x.col.id, x.sid)));
-      writeMany(items); toast(`${items.length} approved`); break; }
+      writeMarks(items, { toast: `${items.length} approved` }); break; }
     case "jump": { const el = document.getElementById("step-" + v); if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); break; }
     case "akind": S.akind = v; LS.set("btb.akind", v); render(); break;
     case "amiss": S.amiss = !S.amiss; render(); break;
@@ -1369,7 +1438,7 @@ document.addEventListener("click", e => {
     case "snsave": case "snadd": { const ta = document.getElementById(a === "snsave" ? "snq" : "sn-" + sid), text = ((ta || {}).value || "").trim();
       const col = a === "snadd" ? ((document.getElementById("snc-" + sid) || {}).value || null) : null;
       if (!text) { toast("Write the note first"); break; }
-      post("api/snote", { sid, text, col }, j => { (S.d.snotes = S.d.snotes || {})[sid] = j.doc; if (a === "snsave") closeSheet(); else render(); toast("Note kept"); }); break; }
+      post("api/snote", { sid, text, col }, j => { delete S.drafts["sn-" + sid]; (S.d.snotes = S.d.snotes || {})[sid] = j.doc; if (a === "snsave") closeSheet(); else render(); toast("Note kept"); }); break; }
     case "sndel": post("api/snote", { sid, id: v, del: true }, j => { (S.d.snotes = S.d.snotes || {})[sid] = j.doc; render(); toast("Note removed"); }); break;
     case "copynotes": { const f = findStudent(sid); if (!f) break;
       const txt = f.s.name + "\n" + notesFor(f.c, sid).map(n => `- ${n.at ? new Date(n.at).toLocaleDateString([], { month: "short", day: "numeric" }) + ": " : ""}${n.text}${n.col ? " (" + n.col.title + ")" : ""}`).join("\n");
@@ -1378,7 +1447,7 @@ document.addEventListener("click", e => {
     case "scan": $("#scanin").click(); break;
     case "undo": undo(); break;
     case "close": closeSheet(); break;
-    case "cfmine": { const cf = S.conflicts.shift(); const col = colOf(cf.col); if (cf.mine) writeMark(col, cf.sid, cf.mine.patch || {}, { del: cf.mine.del, force: true, noUndo: true }); S.conflicts.length ? renderSheet() : closeSheet(); break; }
+    case "cfmine": { const cf = S.conflicts.shift(); const col = colOf(cf.col); if (cf.mine) writeMarks([{ ...cf.mine, col }], { force: true, noUndo: true }); S.conflicts.length ? renderSheet() : closeSheet(); break; }
     case "cftheirs": { const cf = S.conflicts.shift(); const doc = S.d.marks[cf.col] || (S.d.marks[cf.col] = { students: {} }); if (cf.mark) doc.students[cf.sid] = cf.mark; else delete doc.students[cf.sid]; S.conflicts.length ? renderSheet() : closeSheet(); render(); break; }
   }
 });
@@ -1396,16 +1465,10 @@ document.addEventListener("change", e => {
   } else if (t.dataset.qs) {
     if (t.dataset.qs === "out") { const n = Number(t.value); if (n > 0) { S.sheet.outOf = n; toast("Out of " + n); } else { toast("Out of needs a number"); t.value = qOut(findCol(S.sheet.cid).c, colOf(S.sheet.cid)); } }
     else qSave(t);
-  } else if (t.dataset.cnote) {
-    post("api/classnote", { cls: t.dataset.cnote, date: t.dataset.date, week: S.d.week, day: S.day, text: t.value }, j => { (S.d.cnotes = S.d.cnotes || {})[t.dataset.cnote] = j.doc; toast(t.value.trim() ? "Note saved for Claude" : "Note removed"); });
   } else if (t.dataset.prep) {
     post("api/prep", { week: S.d.week, id: t.dataset.prep, on: t.checked }, j => { S.d.prep = j.prep; render(); });
-  } else if (t.dataset.req !== undefined && t.dataset.req) {
-    post("api/request", { key: t.dataset.req, label: t.dataset.label, text: t.value.trim() }, j => { S.d.requests = j.requests; toast(t.value.trim() ? "Claude will see this next time" : "Note removed"); });
   } else if (t.dataset.sortsel) {
     S.sort = t.value; render();
-  } else if (t.dataset.sheetnote) {
-    post("api/column", { col: t.dataset.sheetnote, sheetNote: t.value }, () => { (S.d.marks[t.dataset.sheetnote] = S.d.marks[t.dataset.sheetnote] || { students: {} }).sheetNote = t.value; toast("Class note saved"); });
   } else if (t.id === "scanin") {
     const files = [...t.files]; t.value = "";
     (async () => { let n = 0; for (const f of files) { try { await api("POST", "api/scan", await f.arrayBuffer(), { "content-type": f.type || "image/jpeg", "x-course": S.course || "" }); n++; } catch (err) { toast("A scan didn't send: " + err.message); } }
@@ -1428,18 +1491,21 @@ document.addEventListener("keydown", e => {
   let r = c.students.findIndex(s => s.id === S.sel.sid), k = cols.findIndex(x => x.id === S.sel.cid);
   const col = cols[k], sid = S.sel.sid, m = mark(col.id, sid);
   const move = (dr, dk) => { r = Math.max(0, Math.min(c.students.length - 1, r + dr)); k = Math.max(0, Math.min(cols.length - 1, k + dk)); S.sel = { sid: c.students[r].id, cid: cols[k].id }; S.buf = ""; render(); };
-  const commit = () => { if (S.buf !== "") { const n = Number(S.buf); S.buf = ""; if (n >= 0) { if (isComp(col)) return; setPts(col, sid, n); } } else if (isClaude(m)) writeMark(col, sid, { checked: true }, { toast: "Checked" }); };
+  const commit = () => { if (S.buf !== "") { const n = Number(S.buf); S.buf = ""; if (n >= 0) { if (isComp(col)) return; setPts(col, sid, n); } } };
   const key = e.key;
+  const at = document.activeElement;
+  if (/^(Enter|Tab)$/.test(key) && at !== document.body && at.dataset.act !== "wcell") return;   // any other button keeps its own keys
   if (/^[0-9.]$/.test(key) && !isComp(col) && col.kind !== "XT") { e.preventDefault(); S.buf += key; render(); return; }
   if (key === "Backspace" && S.buf) { e.preventDefault(); S.buf = S.buf.slice(0, -1); render(); return; }
   if (key === "Enter") { e.preventDefault(); commit(); move(1, 0); return; }
-  if (key === "Tab") { e.preventDefault(); commit(); move(0, e.shiftKey ? -1 : 1); return; }
+  if (key === "Tab") { commit(); const d = e.shiftKey ? -1 : 1; if (cols[k + d]) { e.preventDefault(); move(0, d); } else render(); return; }
   if (key === "ArrowDown") { e.preventDefault(); move(1, 0); return; } if (key === "ArrowUp") { e.preventDefault(); move(-1, 0); return; }
   if (key === "ArrowRight") { e.preventDefault(); move(0, 1); return; } if (key === "ArrowLeft") { e.preventDefault(); move(0, -1); return; }
   if (key === "Escape") { S.buf = ""; render(); return; }
   const lk = key.toLowerCase();
   const stat = isComp(col) ? { d: "done", p: "partial", i: "notin", a: "absent", x: "excused" } : { m: "missing", a: "absent", x: "excused" };
   if (stat[lk]) { e.preventDefault(); writeMark(col, sid, { status: stat[lk] }, { toast: `${LABEL[stat[lk]]} · saved` }); move(1, 0); return; }
+  if (lk === "c" && isClaude(m)) { e.preventDefault(); writeMark(col, sid, { checked: true }, { toast: "Approved" }); move(1, 0); return; }
   if (lk === "n") { e.preventDefault(); const ta = document.querySelector(".inspector textarea"); if (ta) ta.focus(); }
 });
 document.addEventListener("focusout", () => setTimeout(() => { if (S.pending && !busyIn("#app") && !sheetBusy()) load(); }, 50));
@@ -1450,7 +1516,7 @@ async function poll() {
   try {
     const j = await api("GET", "api/rev");
     if (j.rev == null) { if (S.save !== "ro") { S.d = { ok: false, error: "not_mounted" }; S.save = "ro"; render(); } return; }
-    if (!S.d.ok) { load(); return; }
+    if (!S.d.ok || S.save === "ro") { load(); return; }
     if (j.rev !== S.d.rev && !S.q.length && !S.flushing) {
       if (busyIn("#app") || sheetBusy()) S.pending = true; else load();
     }
@@ -1474,7 +1540,7 @@ window.matchMedia("(min-width: 900px)").addEventListener?.("change", () => rende
   try { const [v, course, id] = decodeURIComponent(location.hash.slice(1)).split("/");
     if (v) S.view = v; if (course) S.course = course; if (v === "student") S.sid = id; if (v === "sheet") S.cid = id; } catch {}
   fetchSun();
-  load().then(() => { if (S.q.length) flush(); tick(); });
+  load().then(tick);
 })();
 
 /* house-nav v3 BEGIN — canonical copy lives in purdy-cards/house/house-nav.js.

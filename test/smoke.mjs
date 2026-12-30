@@ -91,7 +91,22 @@ try {
   r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s1", patch: { secret: 1 } }] }); ok(r.status === 400, "unknown field refused");
   r = await j("POST", "/api/marks", { ops: [{ col: "../x", sid: "s1", patch: { pts: 1 } }] }); ok(r.status === 400, "path-like column id refused");
   r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s1", patch: { status: "zero" } }] }); ok(r.status === 400, "unknown status refused");
-  r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", del: true }] }); ok(r.body.results[0].ok === true && r.body.results[0].mark === null, "a mark can be removed (undo)");
+  r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", del: true }] }); ok(r.body.results[0].ok === true && r.body.results[0].mark === null, "a mark can be removed");
+  {
+    const was = { status: "scored", pts: 3, outOf: 8, by: "claude", conf: "high", checked: false };
+    r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", set: was, patch: {} }] });
+    ok(JSON.stringify(r.body.results[0].mark) === JSON.stringify(was), "undo puts Claude's unapproved mark back exactly, not as the teacher's");
+    r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", set: was, patch: { pts: 4 } }] });
+    ok(r.body.results[0].mark.pts === 4 && r.body.results[0].mark.by === "teacher", "an edit after an undo is the teacher's");
+    r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", set: { status: "zero" } }] }); ok(r.status === 400, "undo can't write an unknown status");
+    r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", set: { status: "scored", pts: -5 } }] }); ok(r.status === 400, "undo can't write a bad number");
+    r = await j("POST", "/api/marks", { ops: [{ col: "c1", sid: "s3", set: null }] }); ok(r.body.results[0].mark === null, "undo to no mark");
+    const file = path.join(D, "requests.json"), old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '{"items":[{"key":"a"');
+    r = await j("POST", "/api/request", { key: "b", label: "b", text: "new" });
+    ok(r.status >= 500 && fs.readFileSync(file, "utf8") === '{"items":[{"key":"a"', "a half-written file is never replaced with an empty one");
+    if (old === null) fs.unlinkSync(file); else fs.writeFileSync(file, old);
+  }
 
   // files: only under the data folder
   let f = await fetch(B + "/api/file?p=" + encodeURIComponent("Handouts/Week 7/sheet.pdf")); ok(f.status === 200 && f.headers.get("content-type") === "application/pdf", "handout served");
@@ -233,6 +248,9 @@ try {
   g = run([H1, H2], { h1: { s: { status: "partial" } }, h2: { s: { status: "notin" } } });
   ok(near(g.homework, 25), "partial is half, not in is zero, no score means completion alone");
   g = run([H1], { h1: { s: { status: "absent" } } }); ok(g.homework === null && g.grade === null, "absent homework is left out, never zero");
+  g = run([T, H1], { t: { s: { status: "scored", pts: 10, by: "claude", checked: false } }, h1: { s: { status: "done" } } });
+  ok(g.tests === null && near(g.grade, 100), "Claude's mark doesn't count until it is approved");
+  g = run([T], { t: { s: { status: "scored", pts: 10, by: "claude", checked: true } } }); ok(near(g.grade, 10), "an approved mark counts");
   g = run([T, W], { t: { s: { status: "missing" } }, w: { s: { status: "scored", pts: 10, outOf: 40 } } });
   ok(g.grade === null && g.tests === null, "worksheets never count; a missing test is left out, not zero");
   g = run([{ ...T, x: true }, H1], { t: { s: { status: "scored", pts: 0 } }, h1: { s: { status: "done" } } }); ok(near(g.grade, 100), "an excused test drops out of the grade");
